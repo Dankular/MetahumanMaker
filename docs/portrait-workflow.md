@@ -75,6 +75,29 @@ Move the eye light through five equally spaced positions. Feed both repeats and 
 
 The native check used 64 exposures across two startup settings and another 20 for the moving glint. All eight fitted controls gave distinct fibre responses with stable sclera and no more than 0.036 px glint drift. Held-out glint interpolation errors peaked at 0.90 px and 1.05 px, respectively. The ideal sphere prediction missed by up to 5.87 px. One cold baseline showed glint movement and is recorded separately with its repeat test. These results establish independent normal response. L09 and L15 still require their own measurements.
 
+## Match a hairstyle and eye colour to a registered portrait
+
+Each photo may show a different hairstyle. Keep camera-specific accessories separate from the source DNA and the scalp groom.
+
+1. For a loose temple lock, supply the existing points in centimetres, the primary matte and an independent camera to `portrait_temple.refit`. Supply a collision callback that intersects whole segments against the donor head. Keep the donor roots, first segments, widths and UVs. An unsafe fibre falls back to its earlier path.
+2. On the assembled head, capture two controls, two exposures with the lock hidden, two with the replacement, then the original again. Keep the camera, lamps, gaze, cosmetics and head pose fixed. `portrait_temple_review.assess` measures inner, middle, outer and width separately against the part of the photo matte visible outside the bare head. An isolated flyaway cannot establish an edge. Use `correction` once for a bounded adjustment and repeat the exposures. If the photo has the hair pulled back, inspect the hidden pair too. Use `unreal_portrait_appearance.bind_lock` to show one accessory or hide the supplemental lock on that camera.
+3. For brows use `portrait_tail` on each side independently. Test first-hit contact at roots and visibility along every knot when the outer surface is oblique. Check the original inner brow, other side, both pupils and lid margins. A visual decision can retain specific warnings alongside a separate verified patch test. Inspect `evidence/tail` for the raw measurement.
+4. Before rebuilding the face or eye maps, request temporary texture residency with `portrait_sampler`. Read the native sources twice and compare each channel with a GPU copy. An export that has 1024 rows can still be an interpolation from a 64-pixel mip. Record the lattice test, release residency, and check the return exposure. Test bent normal, sclera, vessel and iris inputs separately.
+5. Check each eye against its own photo samples. Compare iris brightness, saturation, iris-to-sclera ratio, glints and clipping. `portrait_corner` splits the inner eye into independently observed windows. `portrait_iris_capture` counts unique sensor pixels and compares physical projection to a scale derived from the donor alone. A pupil with no supporting rays remains unresolved.
+6. Review the exact trial signatures before calling `portrait_queue.appearance_choices`. On the registered pose, apply the reviewed brow, lock and colour. After the primary pose has been verified, its appearance can accompany the standing capture. `portrait_pipeline.verify_capture` checks the original shared saturation, each approved eye override and all sibling controls. Restore the original maps, scalar values and groom visibility on camera change.
+
+7. Capture two independent frames of the full stack on each registered camera. `portrait_queue.check_appearance_pairs` compares the signed appearance to the actual strands, optical parameters, motion, cosmetics, camera and pose in each pair. The host checks both frame IDs and file hashes. Identical pixel values are possible. Separate native exposures are required. Inspect `evidence/appearance_checks` in the fit report after rendering.
+
+For a second profile correction, use `portrait_jaw_depth` on alternating contour stations and test the others separately. `portrait_contact` can redirect the existing displacement along the measured contact normal. Compare both the ordinary edge and the last connected skin pixel. The review requires stable native geometry, the original lip seal and neck joins, paired controls and a successful release.
+
+Measure the oblique fold in the native render and at the calibrated photo resolution. `portrait_fold_aperture` keeps raw colour failures, including failed controls, separate from the two area footprints. Record the protocol before collecting a new series and retain rejected trials. A noisy control cannot authorize a shape change.
+
+`portrait_surface_probes` separates bent direction, visibility and the combined signal from a matched source. Use isolated direct and indirect passes and the same controls on return to neutral. Read wet and dry lip zones separately.
+
+`portrait_anatomy_muscles` checks the muscle registration without replacing the atlas. Check both ends of a muscle, the neighbouring muscles, the bone and the skin for every arm pose. Preserve the original atlas when those tests disagree.
+
+For the coarsest body mesh, `portrait_anatomy_lods` transfers skin weights only around measured contacts. Preserve existing folds and check every intermediate interval against the native weight set. A clear contact sweep can still have a visible transition, so check the displacement at each handoff separately before exporting any weights.
+
 ## Calling the fitted stage
 
 Pass zero-argument functions for your own data sources. The host owns the editor transaction. The workers read geometry in centimetres and report import error in millimetres. Portrait image residuals use the camera's pixel grid.

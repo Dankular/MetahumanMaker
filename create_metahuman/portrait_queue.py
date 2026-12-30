@@ -74,6 +74,68 @@ def profile_choice(fit, review):
                 body=view['body'],camera=view['camera'],assembly=checks['assembly'])
 
 
+def check_appearance_pairs(choices, evidence, proof):
+    """Check repeat observations independently of the unmodified registration captures."""
+    aligned=evidence['aligned_checks']
+    sources=evidence['selected_views']['readback']
+    groups=choices['appearance']
+    _require(proof['signature']==_stamp(choices) and proof['assembly']==aligned['assembly']
+             and set(proof['roles'])==set(aligned['views'])==set(sources)
+             and set(groups)<=set(sources) and 'primary' in sources, 'Different appearance session')
+    frames=set()
+    for role,view in proof['roles'].items():
+        group=groups.get(role)
+        registration=aligned['views'][role]
+        source=sources[role]
+        _require(view['camera']==registration['camera'] and view['body']==registration['body']
+                 and all(view[k]==source[k] for k in ('motion','light_review','makeup')),
+                 'Changed appearance registration in '+role)
+        if role=='profile' and 'depth_profile' in choices:
+            _require(view['offsets']==choices['depth_profile']['offsets'],'Missing profile adjustment')
+        elif role!='profile' or 'jaw_profile' not in choices:
+            _require(view['pose']==registration['pose'],'Unexpected appearance pose in '+role)
+        read=view['readback']
+        expected=list(source['strands'])
+        if group:
+            _require(read and read['signature']==_stamp(group) and read['role']==role
+                     and read['assembly']==proof['assembly'] and read['camera']==view['camera']
+                     and set(read)-{'role','signature','camera','assembly'}==
+                         set(group)-{'role','version','dna','assembly','camera','body'},
+                     'Different applied appearance in '+role)
+            if 'tail' in group:
+                _require(all(read['tail'][k]==group['tail'][k] for k in ('label','token'))
+                         and read['tail']['curves']>0, 'Different brow tail in '+role)
+                expected.append(group['tail']['label'])
+            if 'temple' in group:
+                lock=group['temple']
+                _require(read['temple']=={k:lock[k] for k in ('label','mode','donor','roots','approval')},
+                         'Different temple lock in '+role)
+                if lock['mode']=='fitted':
+                    expected.append(lock['label'])
+            if 'colour' in group:
+                _require(all(read['colour'][k]==group['colour'][k] for k in ('approval','controls')),
+                         'Different iris correction in '+role)
+        else:
+            _require(read is None, 'Unrequested appearance in '+role)
+        _require(view['layers']==expected and len(expected)==len(set(expected)),
+                 'Changed strand coverage in '+role)
+        for side in 'LR':
+            original=source['optics'][side]['material']
+            controls=(group or {}).get('colour',{}).get('controls',{}).get(side,{})
+            desired=dict(original,**controls)
+            actual=view['optics']['eyes'][side]['material']
+            _require(actual.keys()==desired.keys() and all(abs(v-actual[k])<1e-5 for k,v in desired.items()),
+                     'Changed optical controls in '+role+' '+side)
+            if group and 'colour' in group:
+                _require(read['colour']['values'][side]==actual and read['colour']['original'][side]==original,
+                         'Inconsistent readback in '+role+' '+side)
+        pair=view['frames']
+        _require(len(pair)==2 and not frames.intersection(pair)
+                 and all(re.fullmatch('[a-f0-9]{64}',v[k]) for v in pair.values() for k in ('metadata','frame'))
+                 and len({v['metadata'] for v in pair.values()})==2,'Missing repeat capture in '+role)
+        frames.update(pair)
+
+
 def attach(fit, reports, *, unavailable=None):
     """Attach verified local measurements to one identity. No score aggregation.
 
@@ -154,6 +216,27 @@ def attach(fit, reports, *, unavailable=None):
         selected=summary['assembly_choices']['jaw_profile']
         reviewed=dict(dna=child,version=version,items=dict(jaw_profile=dict(keep=True,report=selected['approval'])))
         _require(profile_choice(summary,reviewed)==selected,'Different profile layer')
+    if 'depth_profile' in summary.get('assembly_choices',{}):
+        depth=reports['jaw_depth']
+        step=summary['assembly_choices']['depth_profile']
+        jaw=summary['assembly_choices']['jaw_profile']
+        _require(depth['native_verified'] and not depth['held_out_failures'] and not depth['changed_shared_dna']
+                 and depth['signature']==step['review']==_stamp({k:v for k,v in depth.items() if k!='signature'})
+                 and step['approval']==jaw['approval'] and step['key']==jaw['key']
+                 and step['assembly']==depth['assembly']==jaw['assembly']
+                 and step['camera']==jaw['camera']==depth['camera']
+                 and step['pose']==jaw['body']==depth['body']
+                 and all(depth[k]['locked'] and not depth[k]['blocked'] and not depth[k]['release_failed']
+                         and len(depth[k]['tests'])==33 for k in ('observed','connected')),
+                 'Stale or unsuccessful contact correction')
+    if 'appearance' in summary.get('assembly_choices',{}):
+        _require(appearance_choices(summary)==summary['assembly_choices']['appearance'],
+                 'Changed appearance choices')
+    if 'appearance_checks' in reports:
+        proof=reports['appearance_checks']
+        _require(proof['digest']==_stamp({k:v for k,v in proof.items() if k!='digest'}),
+                 'Changed appearance receipt')
+        check_appearance_pairs(summary['assembly_choices'],reports,proof)
     summary['queue'] = evaluate(summary)
     json.dumps(summary,allow_nan=False)
     return summary
@@ -197,18 +280,21 @@ def evaluate(fit):
     mounted = ['evidence/mounted_views','evidence/aligned_checks']
     eyes = ['materials/optics/eyes','evidence/eye_checks','evidence/reflections','evidence/film',
             'evidence/film_support','evidence/eye_alignment','evidence/eye_cycle','evidence/eye_macro','evidence/iris_response',
-            'evidence/iris_route','evidence/iris_sensor','evidence/iris_parallax','evidence/iris_relief','evidence/iris_overlay', seen+'primary/optics']
+            'evidence/iris_route','evidence/iris_sensor','evidence/iris_parallax','evidence/iris_relief','evidence/iris_overlay',
+            'evidence/iris_mips','evidence/sampled','evidence/sampler_trials','evidence/primary_colour',
+            'assembly_choices/appearance/primary/colour','render/appearance/colour', seen+'primary/optics']
     skin = 'materials/skin/'
-    profile = ['evidence/jaw','evidence/profile_surface','assembly_choices/jaw_profile']
+    profile = ['evidence/jaw','evidence/profile_surface','evidence/jaw_depth','evidence/fold','evidence/fold_confirm','evidence/appearance_checks','assembly_choices/jaw_profile','assembly_choices/depth_profile']
     add(1,'Throat and fold','Inspect the oblique fold and fixed-camera throat trials',
         sources=[sides+'oblique',sides+'profile','evidence/profile','evidence/constrained','evidence/registered_throat',seen+'profile']+profile)
     add(2,'Jaw and chin','Check the held-out neck rows and both jaw contours',
         sources=[sides+'profile','evidence/registration','evidence/constrained','evidence/registered_throat',seen+'profile']+profile,missing=features('chin','jaw'))
     add(3,'Brow tails','Check each tail against the protected inner brow and lid',
-        sources=['correctives/registered','evidence/brow','evidence/combined_brow','evidence/eye_checks',
+        sources=['correctives/registered','evidence/brow','evidence/combined_brow','evidence/eye_checks','evidence/tail',
+                 'evidence/appearance_checks','evidence/appearance/views/tail_primary','evidence/appearance/views/tail_support','render/appearance/tail',
                  seen+'primary/strands'],live='brow' in reviewed,missing=features('brow'))
     add(4,'Bent normals','Compare pore and crease response against repeated lights',
-        sources=[skin+'coverage','evidence/visibility'],mounted=['bent'])
+        sources=[skin+'coverage','evidence/visibility','evidence/sampled','evidence/sampler_trials'],mounted=['bent'])
     add(5,'Thickness and curvature','Compare front and back scattering with the uniform control',
         sources=[skin+'shell',skin+'scattering_calibrated','evidence/transport','evidence/surface_response'])
     add(6,'Directional roughness','Check directional highlights during smile and release',
@@ -216,7 +302,7 @@ def evaluate(fit):
     add(7,'Lip shading','Inspect closed, parted and smiling lip borders',
         sources=[skin+'wet_line','evidence/transport','evidence/surface_response','evidence/lip',seen+'support/makeup'],mounted=['lip_wet','lip_dry'])
     add(8,'Texture residency','Compare matched native page, seam and GPU measurements',
-        sources=['evidence/streaming_checks','evidence/viewport'])
+        sources=['evidence/streaming_checks','evidence/viewport','evidence/iris_mips','evidence/sampled'])
     add(9,'Iris relief','Verify parallax and shadows during light and gaze sweeps',
         sources=eyes,mounted=pair('iris_normal'),missing=optics('iris','pupil','gaze'))
     native_eyes = _value(fit,'evidence/iris_route/eyes') or {}
@@ -225,7 +311,7 @@ def evaluate(fit):
         sources=eyes+['render/iris_route'],live=active_normals or (
             not native_eyes and 'eyes' in reviewed and 'iris' in reviewed),missing=optics('glint'))
     add(11,'Tear film','Check wet edges through a complete blink',
-        sources=eyes+['evidence/lid1','evidence/lid1x'],mounted=pair('wet'),missing=optics('tear'))
+        sources=eyes+['evidence/lid1','evidence/lid1x','evidence/lid_contact'],mounted=pair('wet'),missing=optics('tear'))
     add(12,'Inner eye corners','Inspect vessel scale and lid contact on both sides',
         sources=eyes+['evidence/vessel_control'],mounted=pair('vessel'),missing=optics('visibility','tear'))
     add(13,'Strain and pores','Compare actual pore and follicle travel with strand roots',
@@ -235,20 +321,21 @@ def evaluate(fit):
     add(14,'Neural material','Inspect held-out clips and matched GPU cost before replacement',
         sources=['runtime/decoder','evidence/streaming_checks/decoder'],scope='source rig')
     add(15,'Iris capture','Check each refracted arc and pupil against the original view',
-        sources=eyes,missing=optics('pupil','glint','gaze'))
+        sources=eyes+['evidence/iris_capture','evidence/iris_extra'],missing=optics('pupil','glint','gaze'))
     add(16,'Groom and iris','Check pitch, forehead coverage and the cheek mark',
-        sources=['render/grooms','render/makeup','evidence/eye_checks','evidence/brow','evidence/eye_alignment'],
+        sources=['render/grooms','render/makeup','evidence/eye_checks','evidence/brow','evidence/eye_alignment',
+                 'evidence/appearance','evidence/appearance_checks','evidence/tail','assembly_choices/appearance','render/appearance'],
         live={'iris','brow'}<=reviewed)
     add(17,'Cross-view face','Verify cheeks, lid edges, nose and lip corners separately',
         sources=['correctives/fit/views','evidence/cheek','evidence/lid1','evidence/lid1x','evidence/visibility',
-                 'evidence/eye_alignment','evidence/lip','evidence/selected_views']+mounted,
+                 'evidence/eye_alignment','evidence/lip','evidence/selected_views','evidence/appearance_checks']+mounted,
         live='cheek' in reviewed,missing=features('corner','nose','cheek'))
     add(18,'Runtime anatomy','Test live contacts, LOD transitions and isolated cost',
-        sources=['anatomy/contacts','anatomy/simulation','evidence/viewport','runtime/calibrated_lods','runtime/coupling_rebind'],scope='source and calibrated transfer')
+        sources=['anatomy/contacts','anatomy/simulation','evidence/viewport','runtime/calibrated_lods','runtime/coupling_rebind','evidence/coupling'],scope='source and calibrated transfer')
     add(19,'Shoulder view','Confirm a clear lower nose edge and a registered shoulder',
         sources=['correctives/registered','runtime/body/views','evidence/eye_checks','evidence/calibration',
                  'evidence/protected_camera','evidence/bounce','evidence/combined_bounce',
-                 'evidence/film_support','evidence/balanced_bounce',seen+'support']+mounted,
+                 'evidence/film_support','evidence/balanced_bounce','evidence/appearance_checks',seen+'support']+mounted,
         missing=features('tip')+optics('pupil'))
     add(20,'Clean rebuild','Recheck a clean stock-to-render transfer with both original views',
         sources=['evidence/clean','evidence/fresh','evidence/fresh/readback'],scope='fresh identity')
@@ -262,17 +349,17 @@ def evaluate(fit):
         (25,'Nose bridge','Verify a stable bridge interval with tip fixed')):
         add(num,name,test,sources=['regressions/items/L%02d'%num,'regressions/trials/items/L%02d'%num],scope='regression fixture')
     add(26,'Internal contacts','Test adjacent muscles and organs through continuous motion',
-        sources=['anatomy/contacts','anatomy/partition_candidates','anatomy/articulation','evidence/hands','evidence/collar_motion','runtime/coupling_rebind'],scope='source rig')
+        sources=['anatomy/contacts','anatomy/partition_candidates','anatomy/articulation','evidence/hands','evidence/collar_motion','runtime/coupling_rebind','evidence/coupling'],scope='source rig')
     add(27,'Chaos Flesh','Check gravity, moving poses and substeps before surface coupling',
-        sources=['anatomy/simulation','anatomy/partition_candidates','runtime/coupling_rebind'],scope='source rig')
+        sources=['anatomy/simulation','anatomy/partition_candidates','runtime/coupling_rebind','evidence/coupling'],scope='source rig')
     add(28,'ML Deformer','Require paired animations and full-surface simulation targets',
-        sources=['anatomy/label_evidence','anatomy/partition_candidates','runtime/calibrated_lods','runtime/coupling_rebind'],scope='source and calibrated transfer')
+        sources=['anatomy/label_evidence','anatomy/partition_candidates','runtime/calibrated_lods','runtime/coupling_rebind','evidence/coupling'],scope='source and calibrated transfer')
     fuzz = grooms.get('Vellus',{})
     add(29,'Vellus hair','Inspect both silhouettes and LODs in side and back light',
         sources=['render/grooms/Vellus','runtime/vellus'],
         live=bool(fuzz.get('visible') and fuzz.get('transferred') and fuzz.get('curves',0)>0))
     add(30,'Adaptive subdivision','Check deformation, seams, silhouette and shadows per LOD',
-        sources=['runtime/surfaces','runtime/calibrated_lods'],scope='source and calibrated transfer')
+        sources=['runtime/surfaces','runtime/calibrated_lods','evidence/coupling/coarse'],scope='source and calibrated transfer')
     return items
 
 
@@ -292,6 +379,12 @@ def _published(path):
              marker['sha256']==fit['render']['frame'] and
              sorted(marker['fields']['installed'])==fit['render']['mounted'] and
              sorted(marker['makeup'])==fit['render']['makeup'],'Different DNA, materials or render')
+    if 'appearance' in fit.get('assembly_choices',{}):
+        layers=marker.get('appearance_layers')
+        group=fit['assembly_choices']['appearance'].get(marker.get('view_role'))
+        _require(layers==fit['render'].get('appearance') and
+                 ((group and layers and _stamp(group)==layers['signature']) or not (layers or group))
+                 and marker['grooms']==fit['render']['grooms'],'Changed appearance readback')
     assembly = fit['render'].get('assembly')
     if assembly:
         pose = fit['evidence']['mounted_pose']
@@ -357,3 +450,65 @@ def details(path, expected, item, *, source=0, search='', page=0, limit=8):
         matches+=1
     return dict(item=item,group=group,source=source,search=search,rows=rows,matches=matches,
                 page=page,pages=(matches+limit-1)//limit,report=expected)
+
+
+def appearance_choices(fit):
+    """Select reviewed additions on their own registered camera. Never infer the opposite side."""
+    evidence = fit['evidence']
+    reviewed = evidence.get('appearance')
+    aligned = evidence.get('aligned_checks')
+    if not reviewed or not aligned:
+        return {}
+    _require(not reviewed['applied'] and aligned['assembly']==_stamp(evidence['standing']['assembly'])
+             and aligned['registration']==_stamp(evidence['mounted_views']),
+             'Unverified appearance host')
+    result = {}
+    for key, row in reviewed['views'].items():
+        name, role = key.split('_')
+        view = aligned['views'][role]
+        _require(row['role']==role and row['dna']==fit['dna']==reviewed['dna']
+                 and row['version']==fit['materials']['version']==reviewed['version'],
+                 'Stale appearance selection')
+        if name == 'tail':
+            trials = evidence['tail']['views']
+            source = trials[role+'.'+row['side']]
+            binding = row['trial_state']
+            _require(row['visual_approval'] and source['restored'] and not source['shared']
+                     and not source['selected'] and not source['applied']
+                     and source['signature']==row['measurement'] and row['token']==source['token']==binding['token']
+                     and source['hold']==row['retained_warnings'] and source['independent_inner']['verified']
+                     and source['independent_inner']['maximum_px']<=.20
+                     and all(check['tests'][region]['passed'] for check in source['registered'].values()
+                             for region in ('outer','crest'))
+                     and len(source['registered'])==3 and binding['visible'] and binding['transferred']
+                     and binding['label']==row['label'] and binding['curves']>0,
+                     'Unrelated brow trial or missing independent protection')
+        elif name == 'temple':
+            _require(row['approval']==_stamp({k:v for k,v in row.items() if k!='approval'})
+                     and row['assembly']==view['assembly'] and row['camera']==view['camera']
+                     and row['pose']==view['body'] and row['visual_review'] and row['restored']
+                     and len(row['frames'])==7 and row['roots']==row['stats']['count']
+                     and row['mode'] in ('fitted','hidden') and not row['applied'],
+                     'Different temple, pose or unreviewed style')
+            if row['mode']=='fitted':
+                observed = [a['tests'] for a in row['measurements'] if a['status']=='measured']
+                _require(role=='primary' and len(observed)>=6 and all(
+                    tests['width']['status']==tests['outer']['status']=='improved'
+                    and all(q['status']!='regressed' for q in tests.values()) for tests in observed),
+                    'Measured temple edges did not improve')
+        elif name == 'colour':
+            _require(role=='primary' and row==evidence['primary_colour']
+                     and row['approval']==_stamp({k:v for k,v in row.items() if k!='approval'})
+                     and row['assembly']==view['assembly'] and row['camera']==view['camera']
+                     and row['pose']==view['pose'] and row['source']==fit['materials']['manifest']
+                     and row['status']=='measured_primary' and row['coverage']['restored']
+                     and row['coverage']['original_maps'] and row['coverage']['frames']>=6
+                     and set(row['controls'])==set(row['checks'])=={'L','R'}
+                     and all(s['eligible'] and s['iris']['status']==s['contrast']['status']=='closer'
+                             for s in row['checks'].values()), 'Different or unsupported iris calibration')
+        else:
+            raise ValueError('Unknown appearance layer')
+        group = result.setdefault(role,dict(role=role,dna=row['dna'],version=row['version'],
+                                           assembly=aligned['assembly'],camera=view['camera'],body=view['body']))
+        group[name] = row
+    return result

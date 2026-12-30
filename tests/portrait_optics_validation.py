@@ -13,6 +13,169 @@ import portrait_optics_nodes as nodes
 import portrait_eye_cycle as cycle
 import portrait_eye_surface as surface
 import portrait_iris_relief as relief
+import portrait_sampler as sampler
+import portrait_transport as transport
+import portrait_corner as corners
+import portrait_iris_capture as capture
+
+
+class IrisCapture(unittest.TestCase):
+    def eye(self,side='L',index=0,shift=0.,scale=1.):
+        axes = op.frame(0.)
+        center = np.array([96.,96.])
+        pitch = 6.
+        radius = float(op.project(np.array([op.IRIS,0.]),axes)[0][0]*pitch)
+        row = dict(index=index,camera_basis=axes.tolist(),cornea_origin_px=(center+[shift,0.]).tolist(),
+                   radius_px=radius*scale,px_per_mm=pitch,glint_direction=[0.,0.,1.],
+                   pupil=dict(status='resolved',pixel=center.tolist(),subpixel=True),
+                   glint=dict(status='ambiguous'))
+        points = np.zeros((478,2))
+        idx,lids,_ = op.EYES[side]
+        points[idx] = center
+        points[idx+1:idx+5] = center+radius*scale*np.array([[1.,0.],[0.,-1.],[-1.,0.],[0.,1.]])
+        points[list(lids)] = center+np.array([[-70,0],[-24,-16],[24,-16],[70,0],[24,21],[-24,21]])
+        y,x = np.indices((192,192))
+        image = np.full((192,192,3),178,np.uint8)
+        image[np.hypot(x+.5-96,y+.5-96)<radius*scale] = [74,53,36]
+        image[93:98,115:120] = 240
+        return capture.camera(image,points,side,row)
+
+    def test_sparse_projection_retains_sensor_identity_and_excludes_glints(self):
+        eye = self.eye()
+        support = np.ones((96,96),bool)
+        layer = op.layers(96)
+        donor = capture.extract(eye,layer['height'],support)
+        self.assertGreater(len(donor['points']),100)
+        self.assertGreater(donor['occluded'],0)
+        self.assertGreater(donor['glare'],0)
+        self.assertTrue(np.all(donor['rgb'][:,0]==74))
+        result = capture.project(donor,eye)
+        self.assertGreater(len(result['indices']),100)
+        self.assertTrue(np.allclose(result['pixels'],donor['sensor'][result['indices']],atol=2.e-3))
+        self.assertFalse(result['report']['independent'])
+        self.assertTrue(result['report']['pupil']['within_half_pixel'])
+        with self.assertRaises(ValueError):
+            capture.project(donor,self.eye('R'))
+
+    def test_no_target_scale_or_gaze_refit(self):
+        donor = capture.extract(self.eye(scale=1.06),np.zeros((96,96)),np.ones((96,96),bool))
+        target = self.eye(index=1,shift=2.1,scale=.89)
+        result = capture.project(donor,target,donor_scale=True)['report']
+        self.assertTrue(result['independent'])
+        self.assertAlmostEqual(result['model_scale'],1.06,places=6)
+        self.assertAlmostEqual(result['pupil']['error_px'][0],2.1,places=6)
+        self.assertFalse(result['pupil']['within_half_pixel'])
+        self.assertNotIn('error_px',result['glint'])
+        self.assertGreater(result['radius_error_px'],3.)
+
+    def test_missing_donor_holes_remain_empty(self):
+        source = self.eye()
+        donor = capture.extract(source,np.zeros((96,96)),np.zeros((96,96),bool))
+        result = capture.project(donor,source)
+        self.assertEqual(result['report']['unique_pixels'],0)
+        self.assertFalse(result['report']['colour_supported'])
+
+
+class MedialCorner(unittest.TestCase):
+    def setUp(self):
+        self.record = dict(status='measured',sensor_scale=1.,radius_px=36.,down=[0.,1.],
+                           iris_center=[160.,96.],canthus_midpoint=[160.,96.],width_px=220.,
+                           tracking={k+'_'+p:[x,96.+v] for k,v in [('top',-31.),('low',31.)]
+                                     for x,p in [(116.,'left'),(160.,'mid'),(204.,'right')]})
+        self.white = np.full((192,320,3),160,np.uint8)
+
+    def test_bands_do_not_vote_across_opposing_changes_or_eyes(self):
+        def sense(image,inner='left'):
+            return corners.measure(image,self.record,inner=inner)
+        target = self.white.copy()
+        target[:,54:80] = [158,120,115]
+        changed = target.copy()
+        changed[:,82:94] = [155,112,103]
+        a,b,c = sense(self.white),sense(target),sense(changed)
+        out = corners.response(b,[a,a],[c,c],[a,a])
+        self.assertEqual(out['bands'][0]['redness']['status'],'closer')
+        self.assertEqual(out['bands'][2]['redness']['status'],'further')
+        self.assertEqual(sense(changed,'right')['bands'],sense(self.white,'right')['bands'])
+        with self.assertRaises(ValueError):
+            corners.response(b,[a,a],[c,sense(target,'right')],[a,a])
+
+    def test_hidden_inner_end_and_incomplete_repeats_are_not_evidence(self):
+        record = dict(self.record,iris_center=[78.,96.])
+        row = corners.measure(self.white,record,inner='left')
+        self.assertEqual(row['bands'][0]['status'],'insufficient')
+        with self.assertRaises(ValueError):
+            corners.response(row,[row],[row,row],[row,row])
+
+
+class SampledInputs(unittest.TestCase):
+    def test_expanded_mip_is_not_a_valid_copy_even_when_repeated(self):
+        from scipy.ndimage import map_coordinates
+        random = np.random.default_rng(42)
+        data = random.random((32,32,4),dtype=np.float32)
+        for factor in (2,4,8,16):
+            axis = (np.arange(32*factor)+.5)/factor-.5
+            coords = np.meshgrid(axis,axis,indexing='ij')
+            signal = np.stack([map_coordinates(c,coords,order=1,mode='grid-wrap')
+                                for c in np.moveaxis(data,-1,0)],axis=-1).astype('f2')
+            with self.subTest(factor=factor):
+                matches = sampler.lattice(signal)
+                self.assertIn(factor,{d['factor'] for d in matches})
+                with self.assertRaises(ValueError):
+                    sampler.verify(signal,signal,signal)
+
+    def test_native_copy_must_preserve_alpha_and_repeat(self):
+        original = np.random.default_rng(42).random((128,128,4),dtype=np.float32).astype('f2')
+        self.assertTrue(sampler.verify(original,original,original)['copy_exact'])
+        changed = original.copy()
+        changed[11,22,3] = 0.
+        with self.assertRaises(ValueError):
+            sampler.verify(original,original,changed)
+        with self.assertRaises(ValueError):
+            sampler.verify(original,changed,original)
+        with self.assertRaises(ValueError):
+            sampler.verify(original,original,original,size=(1024,1024))
+
+    def test_residency_is_deduplicated_and_expired_on_failure(self):
+        class Texture:
+            def __init__(self,name,fail=False):
+                self.name = name
+                self.fail = fail
+                self.calls = []
+            def get_path_name(self):
+                return self.name
+            def get_editor_property(self,key):
+                return False
+            def set_force_mip_levels_to_be_resident(self,seconds,mask):
+                self.calls.append((seconds,mask))
+                if self.fail:
+                    raise ValueError('failed request')
+        a,b = Texture('one'),Texture('two',True)
+        with self.assertRaises(ValueError):
+            sampler.request([a,a,b],7.)
+        self.assertEqual(a.calls,[(7.,0),(-1.,0)])
+        sampler.release(sampler.request([a,a],4.))
+        self.assertEqual(a.calls[-2:],[(4.,0),(-1.,0)])
+
+    def test_native_composition_keeps_globe_packing_and_visibility(self):
+        shape = (128,128)
+        values = np.random.default_rng(31).uniform(.35,.65,(*shape,4)).astype('f4')
+        base = values.copy()
+        base[...,2] = .96
+        mask = np.ones(shape,dtype='f4')
+        detail = np.zeros((*shape,3),dtype='f4')
+        detail[...,2] = 1.
+        surface = dict(support=mask,bent=detail,access=mask*.25)
+        originals = {'bent':base}
+        for side in 'LR':
+            originals['wet.'+side] = values
+            originals['vessel.'+side] = values
+        maps,stats = sampler.compose(surface,originals,native=transport.native,sclera=op.sclera)
+        self.assertEqual(set(maps),set(originals))
+        self.assertTrue(np.all(maps['bent'][...,3]<=base[...,3]))
+        for side in 'LR':
+            self.assertGreater(stats[side]['vessel_texels'],0)
+            self.assertTrue(np.array_equal(maps['vessel.'+side][...,[0,3]],values[...,[0,3]]))
+            self.assertTrue(np.array_equal(maps['wet.'+side][...,2:],values[...,2:]))
 
 
 class OpticalCycle(unittest.TestCase):

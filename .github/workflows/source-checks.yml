@@ -43,6 +43,14 @@ jobs:
       - run: python tests/portrait_runtime.py
       - run: python tests/portrait_stage.py
       - run: python tests/portrait_jaw_regression.py
+      - run: python tests/portrait_anatomy_muscles.py
+      - run: python tests/portrait_surface_probes.py
+      - run: python tests/portrait_fold_aperture_regression.py
+      - run: python tests/portrait_fold_regression.py
+      - run: python tests/portrait_contact_regression.py
+      - run: python tests/portrait_jaw_depth_regression.py
+      - run: python tests/portrait_temple_regression.py
+      - run: python tests/portrait_tail_regression.py
       - run: python tests/portrait_profile_shape_regression.py
       - run: python tests/portrait_local_trials_regression.py
       - run: python tools/source_release.py --archive

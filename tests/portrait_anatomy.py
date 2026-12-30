@@ -14,6 +14,7 @@ import portrait_anatomy_articulation as hip
 import portrait_anatomy_transfer as transfer
 import portrait_anatomy_response as response
 import portrait_anatomy_rebind as rebind
+import portrait_anatomy_lods as lods
 import portrait_anatomy_constraints as support
 import portrait_anatomy_ue as stage
 
@@ -67,6 +68,26 @@ class Rebind(unittest.TestCase):
             rebind.project(self.x, f, y, radius_cm=.4)
         with self.assertRaises(ValueError):
             rebind.project(self.x, TRIANGLES, y, radius_cm=10.)
+
+
+@unittest.skipUnless(IGL, 'requires libigl')
+class CoarseTransfer(unittest.TestCase):
+    def test_scoped_weight_transfer(self):
+        coarse = (POINTS, TRIANGLES, np.tile((1., 0.), (4,1)))
+        high = (POINTS, TRIANGLES, np.tile((0., 1.), (4,1)))
+        w, info = lods.propose(coarse, high, contacts=[0,1], locked=[1], max_influences=2)
+        np.testing.assert_array_equal(w.toarray(), [[0,1], [1,0], [.5,.5], [.5,.5]])
+        self.assertEqual(info['added_bones'], [1])
+        self.assertEqual(info['changed'], [0,2,3])
+        with self.assertRaises(ValueError):
+            lods.propose(coarse, high, contacts=[0], locked=[0], max_influences=2)
+
+    def test_motion_support(self):
+        rows = lods.support(TRIANGLES, TRIANGLES, [(POINTS, POINTS+3.),(POINTS, POINTS+.15)])
+        self.assertEqual(rows['crossings'][0], 0)
+        self.assertTrue(rows['contacts'] and rows['crossings'][1] and not rows['locked'])
+        with self.assertRaises(ValueError):
+            lods.support(TRIANGLES, TRIANGLES, [])
 
 
 class Support(unittest.TestCase):

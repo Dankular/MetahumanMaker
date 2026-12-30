@@ -23,6 +23,37 @@ def digest(row):
 
 
 class FitStage(unittest.TestCase):
+    def test_registered_stack_checks_all_eyes_poses_and_repeats(self):
+        group=dict(role='primary',assembly='body',camera='camera',
+                   tail=dict(label='Brow',token='roots'),
+                   temple=dict(label='Lock',mode='fitted',donor='Long',roots=30,approval='accepted'))
+        choices=dict(appearance=dict(primary=group))
+        readback=dict(role='primary',assembly='body',camera='camera',signature=digest(group),
+                      tail=dict(label='Brow',token='roots',curves=4),temple=group['temple'].copy())
+        source=dict(optics={side:dict(material=dict(roughness=.1)) for side in 'LR'},
+                    motion='rig',light_review=False,makeup='face',strands=['Vellus'])
+        reg=dict(camera='camera',body='applied',pose='tracked')
+        evidence=dict(aligned_checks=dict(views=dict(primary=reg),assembly='body'),
+                      selected_views=dict(readback=dict(primary=source)))
+        eye={side:dict(material=dict(roughness=.1)) for side in 'LR'}
+        frames={key:dict(metadata=digest(key),frame=digest('pixels')) for key in ('control','repeat')}
+        view=dict(reg,readback=readback,motion='rig',light_review=False,makeup='face',optics=dict(eyes=eye),
+                  layers=['Vellus','Brow','Lock'],frames=frames)
+        proof=dict(roles=dict(primary=view),assembly='body',signature=digest(choices))
+        def verify():
+            queue.check_appearance_pairs(choices,evidence,proof)
+        verify()
+        for row,key,replacement in ((eye['R']['material'],'roughness',.17),(view,'pose','other'),
+                                    (view,'layers',['Vellus','Brow','Brow']),(readback['temple'],'mode','hidden'),
+                                    (view,'makeup','default'),(readback['tail'],'token','new'),
+                                    (frames,'repeat',frames['control'])):
+            old=row[key]
+            row[key]=replacement
+            with self.assertRaises(ValueError):
+                verify()
+            row[key]=old
+        verify()
+
     def test_independent_hdr_iris_relief_sclera_glints_and_heldout_arc(self):
         import portrait_iris_sensor as sensor
         y,x=np.indices((128,128))

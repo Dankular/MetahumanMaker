@@ -143,11 +143,58 @@ def verify_capture(fit, capture):
                  and profile['dna']==capture['dna'] and profile['gains']==
                  fit['evidence']['motion_response']['calibrated'], 'Missing calibrated strain response')
         applied.append('motion')
+    group = fit.get('assembly_choices',{}).get('appearance',{}).get(role)
+    layers = capture.get('appearance_layers')
+    if group:
+        _require(layers and layers['signature']==_stamp(group) and group['role']==layers['role']==role
+                 and layers['assembly']==group['assembly']==_stamp(capture['assembly'])
+                 and layers['camera']==group['camera'] and group['dna']==capture['dna']
+                 and group['version']==active['version'], 'Different registered appearance')
+        if group.get('temple'):
+            donor = group['temple']
+            desc = layers['temple']
+            _require(desc=={k:donor[k] for k in ('label','mode','donor','roots','approval')}
+                     and donor['donor'] not in capture['grooms'], 'Duplicate or changed temple lock')
+            if desc['mode']=='fitted':
+                binding = capture['grooms'][desc['label']]
+                _require(binding['transferred'] and binding['visible'] and binding['curves']==desc['roots'],
+                         'Incomplete temple readback')
+            else:
+                _require(desc['mode']=='hidden' and desc['label'] not in capture['grooms'], 'Wrong hair style')
+            applied.append('temple')
+        if group.get('tail'):
+            tail = group['tail']
+            binding = capture['grooms'][tail['label']]
+            _require(binding['transferred'] and binding['visible'] and binding['curves']==tail['trial_state']['curves']
+                     and layers['tail']['token']==tail['token']
+                     and layers['tail']['archive']==tail['trial_state']['archive'], 'Different tail accessory')
+            applied.append('tail')
+        if group.get('colour'):
+            tint = group['colour']
+            proof = layers['colour']
+            _require(approved.get('iris') and proof['approval']==tint['approval']
+                     and tint['approval']==_stamp({k:v for k,v in tint.items() if k!='approval'})
+                     and tint==fit['evidence']['primary_colour']
+                     and tint['controls']==proof['controls'] and role=='primary'
+                     and tint['assembly']==layers['assembly'] and tint['camera']==layers['camera']
+                     and tint['pose']==capture['pose_input'], 'Unverified primary eye calibration')
+            for side in 'LR':
+                desired = dict(proof['original'][side], **tint['controls'][side])
+                actual = capture['eye_settings']['eyes'][side]['material']
+                _require(tint['checks'][side]['eligible'] and actual==proof['values'][side]
+                         and desired.keys()==actual.keys()
+                         and all(math.isclose(desired[k],actual[k],abs_tol=.000001) for k in desired),
+                         'Different colour or sibling control on '+side)
+            applied.append('primary_colour')
+    else:
+        _require(not layers, 'Unreviewed appearance layers')
     if approved.get('iris'):
         rule = approved['iris']
         key = rule['variable']
+        starting = (layers['colour']['original'] if group and group.get('colour') else
+                    {s:capture['eye_settings']['eyes'][s]['material'] for s in 'LR'})
         _require(rule['version']==active['version'] and rule['dna']==capture['dna']
-                 and all(math.isclose(capture['eye_settings']['eyes'][s]['material'][key],
+                 and all(math.isclose(starting[s][key],
                                       rule['value'],abs_tol=.00001) for s in 'LR'),
                  'Missing approved optical adjustment')
         applied.append('iris')
@@ -186,6 +233,7 @@ def verify_capture(fit, capture):
                  'Unverified native body or doubled width compensation')
         applied.append('body')
     return dict(frame=capture['sha256'], mounted=sorted(active['installed']), reviewed=applied, assembly=assembly,
+                **({'appearance':layers} if layers else {}),
                 prepared_only=sorted(set(material['fields']) - set(active['installed'])),
                 makeup=sorted(capture['makeup']), grooms=capture['grooms'])
 
