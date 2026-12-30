@@ -118,6 +118,124 @@ def _pair(first, second, spec, continuous, ipc):
                 margin_verified=bool(proof and not proof['uncertified'] and not any(s['holds'] for s in samples)))
 
 
+def _volume(points, faces):
+    import numpy as np
+    return float(np.linalg.det(points[faces] - points.mean(axis=0)).sum() / 6.)
+
+
+def _solid(mesh):
+    """Validate orientation and embeddedness before using signed distances."""
+    import igl
+    from igl import predicates
+    import numpy as np
+    points, faces = mesh
+    frames, faces = _mesh(dict(vertices=[points], faces=faces))
+    vertices = frames[0]
+    _check(_closed(faces) and igl.facet_components(faces)[0] == 1, 'Expected one closed tissue island')
+    _check(not predicates.find_self_intersections(vertices, faces, True)[0], 'Self-intersecting tissue')
+    if _volume(vertices, faces) < 0:
+        faces = np.ascontiguousarray(faces[:, ::-1])
+    _check(_volume(vertices, faces) > 0., 'Empty solid')
+    return vertices, faces
+
+
+def partition(first, second, *, source_cm3, max_loss_fraction, contact_mm, interface_mm,
+              extension_mm, reach_mm, pitch_mm, target_faces, max_samples, ipc=None,
+              skin_views=(), skin_margin_mm=0.):
+    """Repartition two overlapping rest solids in centimetres, one anatomical side at a time.
+
+    The first solid can only shrink before discretisation. The second may
+    occupy previously empty space within the supplied outward budget. An
+    offset of the signed-distance bisector balances *relative* retained
+    volumes. Final checks run on the reduced triangles, never the voxel grid.
+    New vertices require fresh native tetrahedra, constraints and bindings.
+    No previous activation map or old solver labels are transferred here.
+    """
+    import igl
+    from igl.copyleft import cgal
+    from igl import predicates
+    import numpy as np
+    from scipy.optimize import brentq
+    from skimage.measure import marching_cubes
+    import fast_simplification
+    a, b = _solid(first), _solid(second)
+    original = np.array([_positive(v) for v in source_cm3])
+    baseline = np.array([_volume(*m) for m in (a, b)])
+    _check(len(original) == len(target_faces) == 2 and
+           all(isinstance(n, int) and n >= 4 for n in target_faces), 'Missing mesh budget')
+    _check(0. <= max_loss_fraction < 1. and 0. <= extension_mm <= _positive(reach_mm)
+           and 0. <= contact_mm <= _positive(interface_mm) < reach_mm, 'Invalid interface bounds')
+    pitch, space, growth = _positive(pitch_mm)/10., interface_mm/10., extension_mm/10.
+    common, triangles, _ = cgal.mesh_boolean(*a, *b, 'intersection')
+    _check(len(triangles), 'No shared rest volume to partition')
+    volume = abs(_volume(common, triangles))
+    points = np.vstack((a[0], b[0]))
+    lo, hi = points.min(axis=0) - growth - 2*pitch, points.max(axis=0) + growth + 3*pitch
+    shape = np.ceil((hi - lo) / pitch)
+    _check(np.isfinite(shape).all() and shape.prod() <= max_samples, 'Field exceeds sampling budget')
+    axes = [np.arange(x, y, pitch) for x, y in zip(lo, hi)]
+    shape = tuple(map(len, axes))
+    grid = np.column_stack([row.ravel() for row in np.meshgrid(*axes, indexing='ij')])
+    da, db = [igl.signed_distance(grid, *m, igl.SIGNED_DISTANCE_TYPE_PSEUDONORMAL)[0] for m in (a, b)]
+    _check(np.isfinite(da).all() and np.isfinite(db).all(), 'Invalid tissue field')
+    bisector = (da - db) / 2.
+    # Reserve one sampling cell about the observed envelope. Clip only
+    # potentially occupied samples; acceptance uses the final triangles.
+    if skin_views:
+        reserve = _positive(skin_margin_mm) / 10. + pitch
+        inside = np.flatnonzero((da <= 0.) | (db <= growth))
+        samples = grid[inside]
+        lower, upper = samples.min(0) - reserve, samples.max(0) + reserve
+        buffer = np.full(len(inside), -np.inf)
+        for surface, faces in skin_views:
+            triangles = surface[faces]
+            use = ((triangles.min(1) < upper) & (triangles.max(1) > lower)).all(1)
+            if not use.any():
+                continue
+            subset = faces[use]
+            dist = igl.point_mesh_squared_distance(samples, surface, subset)[0]
+            buffer = np.maximum(buffer, reserve - np.sqrt(dist))
+        da[inside] = np.maximum(da[inside], buffer)
+        db[inside] = np.maximum(db[inside], buffer + growth)
+    def fields(level):
+        return (np.maximum(da, bisector - level + space/2.),
+                np.maximum(db - growth, -bisector + level + space/2.))
+    def difference(level):
+        ratios = [np.clip(.5 - field/pitch, 0., 1.).sum() * pitch**3 / ref
+                  for field, ref in zip(fields(level), original)]
+        return ratios[0] - ratios[1]
+    level = brentq(difference, float(bisector.min()) - space, float(bisector.max()) + space)
+    meshes, stats = [], []
+    for sdf, ref, initial, target in zip(fields(level), original, (a, b), target_faces, strict=True):
+        coords, indices, _, _ = marching_cubes(sdf.reshape(shape), 0., allow_degenerate=False)
+        coords = coords.astype(float) * pitch + lo
+        if target < len(indices):
+            coords, indices = fast_simplification.simplify(coords, indices, target_count=target)
+        adjusted = _solid((coords, indices))
+        value = _volume(*adjusted)
+        delta = igl.signed_distance(adjusted[0], *initial, igl.SIGNED_DISTANCE_TYPE_PSEUDONORMAL)[0] * 10.
+        max_out = max(0., float(delta.max()))
+        _check(max_out <= reach_mm, 'Reduced mesh escapes attachment search distance')
+        _check(value >= ref*(1. - max_loss_fraction), 'Excessive rest volume loss')
+        meshes.append(adjusted)
+        stats.append(dict(reference_cm3=float(ref), volume_cm3=value, loss_fraction=float(1. - value/ref),
+                          max_outward_vertex_mm=max_out, max_inward_vertex_mm=max(0., float(-delta.min())),
+                          faces=len(adjusted[1])))
+    (x, f), (y, g) = meshes
+    _check(not predicates.find_intersections(x, f, y, g, True)[0], 'Remaining surface crossing')
+    distances = [igl.signed_distance(q, p, t, igl.SIGNED_DISTANCE_TYPE_PSEUDONORMAL)[0]
+                 for q, p, t in ((x, y, g), (y, x, f))]
+    _check(all((dist > 0.).all() for dist in distances), 'Remaining tissue embedding')
+    proof = _sweep(np.stack([x, x]), f, np.stack([y, y]), g, contact_mm, ipc)
+    _check(not proof['uncertified'], 'IPC minimum separation not established')
+    return meshes, dict(intersection_cm3=volume, source_crossings=len(predicates.find_intersections(*a, *b)[1]),
+                        source_volumes_cm3=baseline.tolist(), pitch_mm=pitch_mm, split_offset_mm=level*10.,
+                        expansion_budget_mm=extension_mm, interface_mm=interface_mm, layers=stats,
+                        sampled_gap_upper_mm=10.*float(min(d.min() for d in distances)),
+                        near_vertices=[int(np.count_nonzero(d <= reach_mm/10.)) for d in distances],
+                        static_ccd=proof, native_rebind_required=True)
+
+
 def _contacts(data, dna):
     result = {}
     if 'audit' in data:

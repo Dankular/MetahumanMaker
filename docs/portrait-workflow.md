@@ -7,9 +7,18 @@ Use this fork's source for the portrait tools. The upstream release predates the
 1. Set one real primary photo. Add separate support views in Photo Fit. Keep **Fit Iris & Tear Film** enabled. When both eyes have usable observations the worker creates a layered eye atlas with independent left and right donors. Adjust **Iris Relief** in the eye controls. Generated views cannot provide iris observations.
 2. In Skin Reconstruction, choose the material or generative method, enable colour reconstruction and turn on **Regional Portrait Skin**. Review the region assignment and protect already authored paint. **Filter by Current Deformation** compares the current evaluated mesh with the rest mesh. Keep vertex correspondence. A bake represents that pose. Use another sample to test the return to neutral.
 3. Start a live facial review of an assembled character. Enable skin tuning and **Preview Skin & Eyes** to change the current dynamic materials. Check the readback on both eyes and restore the preview before saving permanent skin tuning.
-4. Use **Render Fitted Person** for the visible clothed actor. The camera fits the current skeleton. The captured image is independent of the upstream character assets.
+4. Under **Fitted Makeup**, select the local `maker.json` for this head. The nine controls adjust the recorded liner, lower liner, wings, brows, lip colour, cheek colour, eye wash, face marks and edge cleanup. Each side retains its fitted strength. Each update starts from the original base colour. Use a neutral source to avoid applying existing paint twice. These are private material previews. The editable skin shader supports temporary adjustments. Save normal tuning on an assembled head.
+5. Use **Render Fitted Person** for the visible clothed actor. The camera fits the current skeleton. The captured image is independent of the upstream character assets.
 
 A local host with calibrated DNA, native groom archives, cosmetic masks and simulation caches can use the same workers for the full portrait stage. A base Blender installation has no access to another project's private fitting records. A missing measurement remains open.
+
+## Building the native identity and its cosmetic layers
+
+A calibrated host can call `portrait_dna_writer.columns` on its installed 22-region patch vector, fit just those coefficients, then call `assemble` with its reader, basis, parent, solved step, skin topology, anchors and bind transforms. The writer transfers geometry across the facial meshes and detail levels and verifies the result before returning bytes. Persist the solver inputs with the original parent. Only reuse a previous fitted step if `reusable_step` verifies every coefficient and the solver identity. Keep proposals separate from the saved character.
+
+`portrait_pigment` measures brow and lip evidence, projects eye masks and calibrates liner, colour and edge corrections. Use `portrait_makeup.recipe` with the native mesh fingerprint and fitted signed colour fields. Store the returned JSON beside its EXR subfolders. The editor checks the recipe digest, all field hashes and the actual LOD0 mesh before painting a private base-colour target. The portrait render checks that the fitted layers remain active after skin updates.
+
+`portrait_pipeline.profile_trial` and `cheek_trial` return camera-locked joint offsets for temporary captures. Capture control, candidate, candidate repeat and control repeat under unchanged lights. Test the eye, lip, neck and jaw guards before accepting either. A changed pose or unobserved station requires a new measurement.
 
 ## Calling the fitted stage
 

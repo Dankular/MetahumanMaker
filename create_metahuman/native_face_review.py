@@ -1,5 +1,6 @@
 """Blender controls for reversible native UE facial inspection."""
-import ast,importlib.util,json,shutil,threading,time,uuid
+import ast,hashlib,importlib.util,json,shutil,threading,time,uuid
+from .portrait_makeup import TINTS
 from pathlib import Path
 import bpy
 from bpy.app.handlers import persistent
@@ -117,6 +118,13 @@ PORTRAIT_CONTROLS = {
 def look_values(settings):
     if not settings.look_enabled:return None
     values=dict(normal=settings.look_normal)
+    if settings.look_makeup:
+        path = Path(bpy.path.abspath(settings.makeup_fit)).resolve()
+        if not path.is_file() or path.suffix.lower() != '.json' or path.stat().st_size > 65536:
+            raise ValueError('Choose this head’s Maker makeup recipe')
+        controls = {key:getattr(settings, 'makeup_' + key) for key in TINTS}
+        values['makeup'] = dict(file=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                controls=controls)
     if settings.look_portrait:
         values['portrait'] = {key:getattr(settings, 'portrait_' + key) for key in PORTRAIT_CONTROLS}
     if (result(settings).get('look_values') or {}).get('micro') is not None:values['micro']=settings.look_micro
@@ -248,7 +256,7 @@ def start(scene,action):
     if action=='PREPARE_SCULPT':
         from .native_pose_sculpt import export
         request['sculpt_snapshot']=export(bpy.context,folder)
-    names={'unreal_face_review','unreal_face_comparison','unreal_revision_bounds','unreal_actor_preview','process_ref','unreal_face_look','unreal_portrait','unreal_portrait_render','unreal_skin_normal_response','unreal_skin_repair','unreal_lod_correctives','capture_storage','expression_controls','resource_budget'}
+    names={'unreal_face_review','unreal_face_comparison','unreal_revision_bounds','unreal_actor_preview','process_ref','unreal_face_look','unreal_portrait','unreal_portrait_render','portrait_makeup','unreal_skin_normal_response','unreal_skin_repair','unreal_lod_correctives','capture_storage','expression_controls','resource_budget'}
     if action in {'STAGE_LIDS','REVISE_BOUNDS'}:names.update({'unreal_lid_staging','unreal_globe_rigidity','unreal_groom','unreal_groom_representations'})
     if action in {'PREPARE_LIDS','PREPARE_SCULPT','PREPARE_BANK','PREPARE_INTERVALS','PREPARE_NEUTRAL'}:
         pending=['unreal_lid_preparation','lid_calibration_worker','lid_calibration','native_pose_sculpt_solver','native_lid_repair_bank','native_interval_fields','native_neutral_lid_fit'];seen=set()
@@ -334,6 +342,13 @@ def poll():
                 try:
                     g.look_enabled=bool(report.get('look_preview'));skin=report.get('look_values') or {}
                     controls = report.get('portrait_values') or {}
+                    makeup = report.get('makeup_values') or {}
+                    g.look_makeup = bool(makeup)
+                    if makeup:
+                        g.makeup_fit = makeup['file']
+                        for key, value in makeup['controls'].items():
+                            if key in TINTS:
+                                setattr(g, 'makeup_' + key, value)
                     g.look_portrait = bool(controls)
                     for key, value in controls.items():
                         if key in PORTRAIT_CONTROLS:
@@ -422,6 +437,11 @@ class CM_FaceReviewSettings(bpy.types.PropertyGroup):
     strength:FloatProperty(name='Strength',default=1.,min=0.,max=1.,update=queue_apply)
     controls_json:StringProperty(name='Combined Controls',default='{}',description='JSON object of native raw control names and values from 0 to 1',update=queue_apply)
     live:BoolProperty(name='Live Updates',default=True,update=queue_apply)
+    look_makeup:BoolProperty(name='Fitted Makeup', default=False, update=queue_look)
+    makeup_fit:StringProperty(name='Makeup Fit', subtype='FILE_PATH', update=queue_look)
+    for _name, _label in TINTS.items():
+        __annotations__['makeup_' + _name] = FloatProperty(
+            name=_label, default=1., min=0., max=1., update=queue_look)
     look_portrait:BoolProperty(name='Preview Skin & Eyes', default=False, update=queue_look)
     for _name, (_label, _value, _low, _high) in PORTRAIT_CONTROLS.items():
         __annotations__['portrait_' + _name] = FloatProperty(
@@ -493,12 +513,20 @@ def draw(layout,context):
             skin=box.box();skin.enabled=not bool(state.get('comparison'));skin.label(text='Head Skin');skin.prop(g,'look_enabled')
             values=skin.column();values.enabled=g.look_enabled;values.prop(g,'look_normal',slider=True)
             if state['look_values'].get('micro') is not None:values.prop(g,'look_micro',slider=True)
+            values.prop(g, 'look_makeup')
+            if g.look_makeup:
+                tint = values.box()
+                tint.prop(g, 'makeup_fit')
+                for key in TINTS:
+                    tint.prop(g, 'makeup_' + key, slider=True)
+                active = state.get('makeup_readback') or {}
+                tint.label(text=f'{len(active)} fitted layers active')
             values.prop(g, 'look_portrait')
             if g.look_portrait:
                 values.label(text='Preview only. Restore exits this look.')
                 for key in PORTRAIT_CONTROLS:
                     values.prop(g, 'portrait_' + key, slider=True)
-            row=skin.row();row.enabled=g.look_enabled and not g.look_portrait and not running();row.operator('cm.native_face_review',text='Save Skin Tuning',icon='FILE_TICK').action='SAVE_LOOK'
+            row=skin.row();row.enabled=g.look_enabled and not g.look_portrait and not g.look_makeup and not running();row.operator('cm.native_face_review',text='Save Skin Tuning',icon='FILE_TICK').action='SAVE_LOOK'
             skin.label(text='Saves a material copy to this character.')
         if context.scene.cm_features.advanced_ui:box.prop(g,'lod')
         capture=box.box();capture.label(text='Lid Calibration: Capture')

@@ -31,6 +31,85 @@ def reference():
 
 
 class Optics(unittest.TestCase):
+    def test_registered_basis_roll_separate_emitters(self):
+        axes = np.eye(3)
+        toward = np.array([3.,1.,16.])
+        right = np.array([.92,.17,.1])
+        key,point = np.array([-4.,1.,12.]),np.array([2.,-2.,12.])
+        meta = op.registration(np.zeros(3),axes,toward,right,key,point)
+        frame = np.array(meta['camera_basis'])
+        np.testing.assert_allclose(frame[2],toward/np.linalg.norm(toward))
+        np.testing.assert_allclose(frame@frame.T,np.eye(3),atol=1e-10)
+        self.assertGreater(frame[0,1],.13)
+        uv = np.array([[.2,-2.],[-1.,2.],[0.,0.]])
+        rays,valid = op.project(uv,frame)
+        hit,ok,_,_ = op.trace(rays,frame)
+        self.assertTrue((valid & ok).all())
+        np.testing.assert_allclose(hit,uv,atol=1e-6)
+        a = op.glint(frame,meta['key_direction'])
+        b = op.glint(frame,meta['glint_direction'])
+        self.assertGreater(np.linalg.norm(a-b),1.)
+        with self.assertRaises(ValueError):
+            op.registration(np.zeros(3),-axes,toward,right,key)
+        with self.assertRaises(ValueError):
+            op.frame([0.,0.,-1.])
+
+    def test_calibrated_reprojection_and_motion_guards(self):
+        image,points = reference()
+        def camera(x,offset):
+            return dict(op.registration([0.,0.,0.],np.eye(3),[x,0.,20.],[1.,0.,0.],
+                                        [1.,0.,4.],[-1.,-.2,4.]),
+                        cornea_origin_px=[offset,56.5],px_per_mm=4.)
+        first = {'L':camera(0.,182.5),'R':camera(0.,61.5)}
+        second = {'L':camera(4.,182.5),'R':camera(-4.,61.5)}
+        with tempfile.TemporaryDirectory() as d:
+            data = op.bake(d,[(image,points,first),(image,points,second)],size=64)
+            json.dumps(data,allow_nan=False)
+            L,R = [data['eyes'][k]['views'] for k in ('L','R')]
+            self.assertTrue(L[0]['pupil']['within_half_pixel'])
+            self.assertFalse(R[0]['pupil']['within_half_pixel'])
+            self.assertGreater(R[0]['gaze_error_widths'][0],0.)
+            self.assertFalse(L[0]['glint']['within_half_pixel'])
+            self.assertFalse(L[1]['yaw_assumed'])
+            self.assertFalse(L[1]['key_assumed'])
+            self.assertGreater(L[1]['yaw'],0.)
+            self.assertLess(R[1]['yaw'],0.)
+            self.assertEqual(L[0]['tear']['status'],'insufficient')
+            with np.load(Path(d)/data['file']) as fields:
+                self.assertFalse(np.array_equal(fields['L_parallax'],fields['L_view1_parallax']))
+                np.testing.assert_array_equal(fields['L_iris_normal'],fields['L_view1_iris_normal'])
+
+    def test_duplicate_glint_uncertain_pupil_and_lid_ridge(self):
+        image,points = reference()
+        y,x = np.mgrid[:112,:240]
+        image[(x-168)**2+(y-51)**2 < 6] = 255
+        fit = op._fit(image,points,'L',0.)
+        marks = op._observations(fit,dict(pixel=[182.5,56.5],spread=3.,support=32))
+        self.assertIsNone(marks['glint'])
+        self.assertIsNone(marks['pupil'])
+        self.assertEqual(marks['pupil_quality']['status'],'unstable')
+        # A thin band follows two separate lower lid segments.
+        image[69,159:205] = 255
+        for i in range(139,160):
+            image[round(55+(i-136)*14/25),i] = 255
+        self.assertEqual(op._tear(fit)['status'],'ridge')
+
+    def test_globe_layers_keep_native_packing_and_zero(self):
+        color = np.full((96,96,4),.6,np.float32)
+        color[:,48,0] += .2
+        bump = np.full_like(color,.5)
+        bump[...,2:] = [1.,.04]
+        wet,vessels,report = op.sclera(color,bump)
+        self.assertGreater(report['vessel_texels'],0)
+        self.assertGreater(report['peak_slope'],0)
+        np.testing.assert_array_equal(wet[...,2:],bump[...,2:])
+        np.testing.assert_array_equal(vessels[...,::3],color[...,::3])
+        off,base,_ = op.sclera(color,bump,moisture=0.,vessels=0.)
+        np.testing.assert_array_equal(off,bump)
+        np.testing.assert_array_equal(base,color)
+        with self.assertRaises(ValueError):
+            op.sclera(color,bump,vessels=2.)
+
     def test_inverse_refraction_roundtrip(self):
         points = np.random.default_rng(42).uniform(-3.,3.,(256,2))
         for yaw in (-32.,0.,32.):

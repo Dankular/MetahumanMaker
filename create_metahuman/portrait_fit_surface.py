@@ -206,6 +206,115 @@ def measure(row):
                 passed=good.tolist(), regressed=worse.tolist())
 
 
+def image_evidence(reference, control, repeat):
+    """Keep aperture, brow, gaze, colour and silhouette evidence independent.
+
+    All coordinates must be independently measured, already in the same fixed
+    gate. A landmark prediction of the iris centre cannot substitute for an
+    image-resolved pupil. Inputs are observations, never a shared shape prior.
+    """
+    records = (reference,control,repeat)
+    points = _finite([r['points'] for r in records])
+    if points.ndim!=3 or points.shape[1]<468 or points.shape[2]!=2:
+        raise ValueError('Expected registered face landmarks for each frame')
+    def compare(triple):
+        if any(value is None for value in triple):
+            return dict(observed=False,missing=[k for k,q in zip(('reference','control','repeat'),triple)
+                                                 if q is None])
+        target,a,b = _finite(triple)
+        err,other = a-target,b-target
+        noise = abs(a-b)
+        sustained = (err*other>0)&(np.minimum(abs(err),abs(other))>noise)
+        return dict(observed=True,reference=target.tolist(),control=a.tolist(),repeat=b.tolist(),
+                    error=err.tolist(),repeat_error=other.tolist(),noise=noise.tolist(),
+                    persistent=sustained.tolist())
+    output = {}
+    for side,outer,inner,upper,lower in (
+            ('R',33,133,[160,159,158],[144,145,153]),
+            ('L',263,362,[387,386,385],[373,374,380])):
+        eye = output[side] = {}
+        chord = points[:,inner]-points[:,outer]
+        width = np.linalg.norm(chord,axis=1)
+        if np.min(width)<=1.e-6:
+            eye['aperture'] = dict(observed=False,reason='missing canthus span')
+        else:
+            # Distinct temporal, central, nasal gap/width ratios. Roll invariant.
+            down = chord[:,::-1]*[-1.,1.]*np.sign(chord[:,0,None])
+            aperture = np.sum((points[:,lower]-points[:,upper])*down[:,None,:],axis=2)/width[:,None]**2
+            eye['aperture'] = compare([a if r.get('lid_visible',{}).get(side,False) else None
+                                       for a,r in zip(aperture,records)])
+        pupils = [r.get('pupil',{}).get(side) for r in records]
+        eye['pupil_px'] = compare([p.get('gate') if p and p.get('resolved') else None for p in pupils])
+        eye['iris_depth'] = compare([r.get('iris',{}).get(side,{}).get('depth') for r in records])
+        eye['arch'] = {}
+        for section in ('inner','crest','outer'):
+            eye['arch'][section] = compare([r.get('brow',{}).get(side,{}).get(section,{}).get('height')
+                                            for r in records])
+    zones = ('nose','underEyeL','underEyeR','cheekL','cheekR','upperLip','lowerLip')
+    output['display_rgb'] = {name:compare([r.get('patches',{}).get(name,{}).get('rgb') for r in records])
+                             for name in zones}
+    return output
+
+
+def gaze_trial(evidence, raw, projected, parent, *, precision=None):
+    """Propose one native gaze control at a time from the actual rig response.
+
+    projected(raw) returns the two skinned pupil centres and the fitted lid
+    points in the fixed camera. parent is the source rig at the measured pose.
+    Never transfer gaze from a different photograph or average across eyes.
+    """
+    current = projected(raw)
+    trials = {}
+    for side in 'RL':
+        pupil = evidence[side]['pupil_px']
+        if not pupil['observed'] or not evidence[side]['aperture']['observed']:
+            trials[side] = dict(status='hold',reason='missing pupil or aperture')
+            continue
+        x0 = _finite(current[side])
+        errors = _finite([pupil['error'],pupil['repeat_error']])+x0-_finite(parent[side])
+        floor = np.maximum(_finite(pupil['noise']),max(.5,float((precision or {}).get(side,0.))))
+        guarded = _finite(current['lids'])
+        other = 'L' if side=='R' else 'R'
+        output = trials[side] = dict(status='hold',predicted_error=errors.tolist(),
+                                      floor_px=floor.tolist(),axes={})
+        for axis,pair in enumerate((('Left','Right'),('Down','Up'))):
+            before = errors[:,axis]
+            margin = float(floor[axis])
+            if before.prod()<=0 or np.min(abs(before))<=margin:
+                continue
+            channels = ['eyeLook'+k+side for k in pair]
+            active = [k for k in channels if raw.get(k,0.)>0.]
+            if len(active)>1:
+                continue
+            for key in active or channels:
+                base = float(raw.get(key,0.))
+                if not 0<=base<=1:
+                    raise ValueError('Invalid native eye channel')
+                step = .02 if base<.98 else -.02
+                probe = projected({**raw,key:base+step})
+                slope = float((_finite(probe[side])[axis]-x0[axis])/step)
+                if abs(slope)<1.e-5:
+                    continue
+                # The smaller repeat residual bounds the move to avoid crossing.
+                desired = -np.sign(before[0])*np.min(abs(before))/slope
+                value = float(np.clip(base+np.clip(desired,-.05,.05),0.,1.))
+                if abs(value-base)<1.e-6:
+                    continue
+                after = projected({**raw,key:value})
+                diff = _finite(after[side])-x0
+                opposite = float(np.linalg.norm(_finite(after[other])-current[other]))
+                lid = float(np.max(np.linalg.norm(_finite(after['lids'])-guarded,axis=1)))
+                gains = abs(errors)-abs(errors+diff)
+                if (np.min(gains[:,axis])<=margin or np.min(gains[:,1-axis])<-.20
+                        or opposite>.20 or lid>.20):
+                    continue
+                output['axes'][key] = dict(value=value,original=base,delta_px=diff.tolist(),
+                    gain_px=gains[:,axis].tolist(),other_eye_px=opposite,max_lid_px=lid)
+                output['status'] = 'trial_only'
+                break
+    return trials
+
+
 def check_views(views):
     """A check is usable only with four unique receipts in the same capture conditions.
 

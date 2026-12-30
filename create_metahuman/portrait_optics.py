@@ -1,7 +1,8 @@
 """Per-eye capture and optical layers for the photo worker.
 
 All optical distances are illustrative millimetres. Positive image Y points
-down. Camera and key yaw are in degrees in the eye frame. No learned models
+down. Camera and light may be supplied in the posed eye's right/down/forward
+frame. Scalar camera and key yaw retain the horizontal degrees convention. No learned models
 or global identity textures are required. The fitted annulus stays sparse.
 """
 from pathlib import Path
@@ -35,10 +36,44 @@ def _smooth(x, a, b):
 
 
 def frame(yaw):
+    a = np.asarray(yaw, dtype=float)
+    if a.ndim:
+        if a.shape == (3,):
+            toward = _unit(a)
+            right = _unit(np.cross([0.,1.,0.],toward))
+            a = np.stack((right,np.cross(toward,right),toward))
+        if (a.shape != (3,3) or not np.isfinite(a).all() or a[2,2] < .5-1e-8 or
+                not np.allclose(a @ a.T,np.eye(3),atol=1e-5) or np.linalg.det(a) < .9999):
+            raise ValueError('Expected an orthonormal, front-facing optical frame')
+        return a
     if not np.isfinite(yaw) or abs(yaw) > 60:
         raise ValueError('Eye angle is outside the optical model')
     c, s = np.cos(np.deg2rad(yaw)), np.sin(np.deg2rad(yaw))
     return np.array([[c,0.,-s],[0.,1.,0.],[s,0.,c]])
+
+
+def registration(eye, axes, camera, camera_right, key, reflection=None):
+    """Convert actual positions and a posed basis into a per-eye ray frame.
+
+    All positions must share a world frame and units. The small specular
+    source may differ from the main diffuse emitter. Preserve camera roll.
+    """
+    eye = np.asarray(eye,float)
+    axes = np.asarray(axes,float)
+    if (eye.shape != (3,) or axes.shape != (3,3) or
+            not np.allclose(axes @ axes.T,np.eye(3),atol=1e-5) or np.linalg.det(axes) < .9999):
+        raise ValueError('Invalid posed eye frame')
+    def direction(position):
+        point = np.asarray(position,float)
+        if point.shape != (3,) or not np.isfinite(point).all() or np.linalg.norm(point-eye)<1e-8:
+            raise ValueError('Degenerate eye ray')
+        return _unit(axes@(point-eye))
+    view = direction(camera)
+    down = _unit(np.cross(view,axes @ np.asarray(camera_right,float)))
+    right = np.cross(down,view)
+    sensor = frame(np.stack((right,down,view)))
+    return dict(camera_basis=sensor.tolist(), key_direction=direction(key).tolist(),
+                glint_direction=direction(key if reflection is None else reflection).tolist())
 
 
 def trace(sensor, yaw=0.):
@@ -143,6 +178,9 @@ def _fit(image, points, side, yaw):
     if y_axis @ (ring[3]-ring[1]) < 0:
         y_axis *= -1
     basis = np.stack((x_axis,y_axis))
+    if np.ndim(yaw)==2:
+        # A registered camera has already supplied the sensor roll.
+        basis = np.eye(2)
     rim, ok = project(np.array([[IRIS,0.],[-IRIS,0.],[0.,IRIS],[0.,-IRIS]]), yaw)
     if not ok.all():
         return None
@@ -181,35 +219,188 @@ def _bounds(fit, pixels):
     return y-upper, lower-y, inside
 
 
-def _observations(fit):
-    """Sparse valid aperture. Detect a dark connected pupil and isolated light spots."""
-    axis = np.linspace(-1.25,1.25,121)
-    raw = np.stack(np.meshgrid(axis,axis),axis=-1)
-    pixels = fit['centre']+raw*fit['radius']
-    sample, valid = _sample(fit,pixels)
-    low, high, inside = _bounds(fit,pixels)
-    valid &= inside & (np.minimum(low,high) > .06)
-    luma = sample @ LUMA
-    distance = np.linalg.norm(raw,axis=-1)
-    iris = valid & (distance > .53) & (distance < .85)
-    if iris.sum() < 32:
-        return dict(pupil=None,glint=None)
-    def component(mask, centred):
-        clusters, count = label(mask)
-        candidates = []
+def _pupil(gray, valid, seed, radius):
+    """Use opposite image arcs and two blur scales. Never lock to a lash edge."""
+    if radius < 10:
+        return None
+    theta = np.arange(32)*np.pi/16.
+    rays = np.column_stack((np.cos(theta),np.sin(theta)))
+    masks = [(rays[:,0]*s>.68) for s in (-1,1)]+[rays[:,1]>.68]
+    estimates = []
+    for level in (.035,.065):
+        image = gaussian_filter(gray,max(.45,level*radius))
+        def find(origin, step, count, radii):
+            lattice = np.arange(-count,count+1)*step
+            offsets = np.stack(np.meshgrid(lattice,lattice),axis=-1).reshape(-1,2)
+            samples = origin+offsets
+            def read(field,d):
+                points = samples[:,None,:]+d*rays
+                return map_coordinates(field,points[...,::-1].transpose(2,0,1),order=1,mode='nearest')
+            inside = np.median(read(image,.095*radius),axis=1)
+            distance = np.linalg.norm(samples-seed,axis=1)/radius
+            best = None
+            for rad in radii:
+                w = max(.9,.07*radius)
+                good = read(valid,rad+w) & read(valid,rad-w)
+                slope = read(image,rad+w)-read(image,rad-w)
+                signal = np.where(good,np.clip(slope,-.04,.11),0.)
+                coverage = np.sum(good & (slope>.016),axis=1)
+                arc = np.min([np.mean(signal[:,mask],axis=1) for mask in masks],axis=0)
+                loss = .55*signal.mean(1)+.35*arc+.10*np.sort(signal,axis=1)[:,10]-.11*inside
+                j = np.argmax(loss-.01*distance)
+                result = (float(loss[j]-.01*distance[j]),samples[j],float(rad),
+                          float(arc[j]),int(coverage[j]),float(inside[j]),float(distance[j]))
+                if best is None or result[0]>best[0]:
+                    best = result
+            return best
+        coarse = find(seed,.055*radius,7,np.linspace(max(2.4,.15*radius),.41*radius,9))
+        fine = find(coarse[1],.01*radius,5,np.maximum(2.4,coarse[2]+np.arange(-3,4)*radius*.009))
+        _,center,rad,arc,coverage,core,offset = fine
+        if arc < .018 or coverage<21 or core>.34 or offset>.4 or not .135<=rad/radius<=.414:
+            return None
+        # Clipped gradients tolerate stray eyelashes in the search but can
+        # leave a plateau around a crisp pupil. Refine against the actual edge
+        # on independent rays and discard isolated radial outliers.
+        bounded = rad<=2.4+1e-6
+        offsets = np.linspace(-2.5,2.5,41)
+        grid = center+(rad+offsets[:,None,None])*rays
+        coords = grid[...,::-1].transpose(2,0,1)
+        sample = map_coordinates(image,coords,order=1,mode='nearest')
+        support = map_coordinates(valid,coords,order=1,mode='nearest')
+        slope = np.where(support[:-8] & support[8:],sample[8:]-sample[:-8],0.)
+        peak = slope.argmax(0)
+        eligible = (peak>0) & (peak<len(slope)-1) & (slope.max(0)>.02)
+        if eligible.sum()>=18:
+            displacement = offsets[peak+4]
+            matrix = np.column_stack((rays,np.ones(len(rays))))
+            for _ in range(2):
+                coefficients = np.linalg.lstsq(matrix[eligible],displacement[eligible],rcond=None)[0]
+                eligible &= np.abs(matrix@coefficients-displacement)<.60
+            if (eligible.sum()>=18 and np.linalg.norm(coefficients[:2])<=1.2 and
+                    abs(coefficients[2])<=1.65 and not bounded):
+                center = center+coefficients[:2]
+                rad = float(rad+coefficients[2])
+        estimates.append((center,rad,coverage))
+    a,b = estimates
+    if abs(a[1]-b[1])>.06*radius:
+        return None
+    return dict(pixel=a[0], radius_px=a[1], rays=min(a[2],b[2]),
+                spread_px=float(np.linalg.norm(a[0]-b[0])))
+
+
+def _spot(gray, valid, pixels, radius):
+    """Reject multiple bright components and test localization across thresholds."""
+    local = gaussian_filter(gray,max(1.3,.15*radius))
+    residual = gray-local
+    eligible = valid & (gray>.48) & (residual>.11)
+    if not eligible.any():
+        return None
+    peak = float(gray[eligible].max())
+    if peak < .6:
+        return None
+    centers = []
+    for ratio in (.70,.78,.85):
+        clusters,count = label(eligible & (gray>=ratio*peak),np.ones((3,3)))
+        options = []
         for i in range(1,count+1):
             selected = clusters==i
-            area = selected.sum()
-            if area < (35 if centred else 3) or area > (1700 if centred else 300):
+            if selected.sum() < 2:
                 continue
-            if centred and np.linalg.norm(raw[selected].mean(0)) > .24:
+            weights = residual[selected]
+            loc = np.average(pixels[selected],axis=0,weights=weights**2)
+            if selected.sum()>.15*radius**2:
+                return None
+            options.append((loc,int(selected.sum()),float(weights.sum())))
+        options.sort(key=lambda t:-t[2])
+        if not options or (len(options)>1 and options[1][2]>=.2*options[0][2]):
+            return None
+        centers.append(options[0][:2])
+    loc,area = centers[1]
+    return dict(pixel=loc,area_px=area,peak=peak,
+                spread_px=max(float(np.linalg.norm(a[0]-b[0])) for a in centers for b in centers))
+
+
+def _observations(fit, witness=None):
+    """Resolve pupil and highlight independently. Retain the measured uncertainty."""
+    radius = fit['radius']
+    at = np.floor(fit['centre']).astype(int)
+    n = int(np.ceil(1.25*radius))
+    axis = np.arange(-n,n+1)
+    offset = at-n+.5
+    pixels = at+np.stack(np.meshgrid(axis,axis),axis=-1)+.5
+    sample, valid = _sample(fit,pixels)
+    top, bottom, inside = _bounds(fit,pixels)
+    valid &= inside & (np.minimum(top,bottom)>.025)
+    gray = sample @ LUMA
+    disc = np.linalg.norm(pixels-fit['centre'],axis=-1)<.9*radius
+    spot = _spot(gray,valid & disc,pixels,radius)
+    pupil = _pupil(gray,valid,fit['centre']-offset,radius)
+    if pupil is not None:
+        pupil['pixel'] += offset
+    if witness is not None:
+        point = np.asarray(witness['pixel'],float)
+        spread = float(witness['spread'])
+        if point.shape!=(2,) or not np.isfinite(point).all() or not 0<=spread<=radius:
+            raise ValueError('Invalid pupil witness')
+        if pupil is not None:
+            pupil['witness_error_px'] = float(np.linalg.norm(point-pupil['pixel']))
+            pupil['spread_px'] = max(pupil['spread_px'],spread,pupil['witness_error_px'])
+        elif witness['support']>=22 and np.linalg.norm(point-fit['centre'])<.4*radius:
+            pupil = dict(pixel=point,rays=int(witness['support']),spread_px=spread,external_only=True)
+    result = {}
+    for name, obs in [('pupil',pupil),('glint',spot)]:
+        if obs is None:
+            result[name] = None
+            result[name+'_quality'] = dict(status='ambiguous')
+            continue
+        limit = .5 if name=='glint' else max(.75,radius*.055)
+        usable = obs['spread_px']<=limit
+        point = obs.pop('pixel')
+        # A pupil at the search floor is only a candidate, even if the two
+        # smoothing scales hit the same bound. Upscaling cannot resolve it.
+        bounded = name=='pupil' and obs.get('radius_px',3.)<=2.4+1e-6
+        usable &= not bounded
+        result[name] = point if usable else None
+        result[name+'_quality'] = dict(**obs,pixel=point.tolist(),
+            status='resolved' if usable else ('resolution_limit' if bounded else 'unstable'),
+            subpixel=bool(usable and obs['spread_px']<=.5 and not obs.get('external_only')))
+    return result
+
+
+def _tear(fit):
+    """Find a narrow bright ridge along the lower lid. A mask alone proves nothing."""
+    radius = fit['radius']
+    samples = []
+    for a,b in zip((0,5,4),(5,4,3)):
+        delta = fit['lid'][b]-fit['lid'][a]
+        tangent = _unit(delta)
+        normal = np.array([tangent[1],-tangent[0]])
+        if normal @ fit['axes'][1]>0:
+            normal *= -1
+        count = int(np.linalg.norm(delta)/2)
+        if count==0:
+            continue
+        path = fit['lid'][a]+(np.arange(count)[:,None]+.5)/count*delta
+        offsets = np.arange(-2.,max(2.5,radius*.17)+1.5,.25)
+        grid = path[:,None,:]+normal*offsets[:,None]
+        rgb,visible = _sample(fit,grid)
+        y = rgb @ LUMA
+        slope = y[:,4:-4]-np.maximum(y[:,:-8],y[:,8:])
+        index = slope.argmax(1)
+        for j,k in enumerate(index):
+            if (not visible[j].all() or slope[j,k]<.045 or y[j,k+4]<.38 or
+                    offsets[k+4]<0. or k==slope.shape[1]-1):
                 continue
-            candidates.append(pixels[selected].mean(0))
-        return candidates[0] if len(candidates)==1 else None
-    pupil = component(valid & (distance < .58) & (luma < np.median(luma[iris])*.45), True)
-    spot = component(valid & (distance < .9) & (luma > .62) &
-                     (luma-gaussian_filter(luma,3.) > .18), False)
-    return dict(pupil=pupil,glint=spot)
+            # A second, broader probe tests whether the edge moves with scale.
+            second = y[j,6:-6]-np.maximum(y[j,:-12],y[j,12:])
+            h = int(second.argmax())
+            if second[h]>.045 and abs(k+4-h-6)<=2:
+                samples.append((a,j,float(offsets[k+4]),float(slope[j,k])))
+    supported = [v for i,v in enumerate(samples) if any(
+        u[0]==v[0] and abs(v[1]-u[1])==1 and abs(v[2]-u[2])<=.75 for u in samples)]
+    ok = len(supported)>=4 and len({v[0] for v in supported})>=2
+    return dict(status='ridge' if ok else 'insufficient',supported=len(supported),
+                offset_px=[v[2] for v in supported],contrast=[v[3] for v in supported])
 
 
 def _annulus(fit, size):
@@ -265,6 +456,31 @@ def film(fit, size=192, closure=0.):
                 film_support=aperture.astype(np.float32), film_extent=np.float32(extent))
 
 
+def sclera(albedo, normal, *, moisture=1., vessels=1.):
+    """Keep authored vessel positions and packed channels in a rotating globe UV.
+
+    Inputs are sampled linear RGBA, normal XY is encoded as (N+1)/2.
+    No screen-space lid or caruncle data belongs in these textures.
+    """
+    color, bump = (np.asarray(a,np.float32) for a in (albedo,normal))
+    if (color.ndim!=3 or color.shape[-1]!=4 or min(color.shape[:2])<32 or
+            bump.shape!=color.shape or any(not np.isfinite(a).all() or a.min()<0. or a.max()>1.
+            for a in (color,bump)) or not 0<=moisture<=1 or not 0<=vessels<=1):
+        raise ValueError('Expected two co-registered linear RGBA samplers and unit strengths')
+    red = color[...,0]-.5*(color[...,1]+color[...,2])
+    scale = min(red.shape)/1024.
+    ridge = gaussian_filter(red,max(.45,.8*scale))-gaussian_filter(red,max(1.3,5.*scale))
+    line = _smooth(ridge,.006,.035)*_smooth(red,.025,.13)
+    edited = color.copy()
+    edited[...,1:3] *= (1.-.24*vessels*line)[...,None]
+    liquid = .35*moisture*gaussian_filter(line,max(.75,1.35*scale))
+    dy,dx = np.gradient(liquid)
+    wet = bump.copy()
+    wet[...,:2] = np.clip(bump[...,:2]-.5*np.stack((dx,dy),axis=-1),0.,1.)
+    return wet,edited,dict(vessel_texels=int((line>.1).sum()),peak_slope=float(np.hypot(dx,dy).max()),
+                           moisture=float(moisture),vessels=float(vessels))
+
+
 def _project_marks(source, target, key):
     output = dict(pupil_px=None, gaze_in_widths=None, glint_px=None)
     a, b = source['marks'], target['marks']
@@ -281,6 +497,45 @@ def _project_marks(source, target, key):
     if key is not None and b['glint'] is not None:
         output['glint_px'] = (_pixels(target,glint(target['yaw'],key))-b['glint']).tolist()
     return output
+
+
+def _metrics(fit, meta):
+    """Keep photo localization, rig predictions and optical transfer separate."""
+    m = fit['marks']
+    row = dict(pupil=m['pupil_quality'],glint=m['glint_quality'],tear=_tear(fit),
+               radius_px=float(fit['radius']),width_px=float(np.linalg.norm(fit['lid'][3]-fit['lid'][0])))
+    camera = frame(fit['yaw'])
+    if 'camera_basis' in meta:
+        row['camera_basis'] = camera.tolist()
+    if fit['key'] is not None:
+        row['key_direction'] = frame(fit['key'])[2].tolist()
+    if fit['reflection'] is not None:
+        row['glint_direction'] = frame(fit['reflection'])[2].tolist()
+        row['glint_source'] = meta.get('glint_source','key')
+    if 'cornea_origin_px' not in meta:
+        return row
+    origin = np.asarray(meta['cornea_origin_px'],float)
+    scale = float(meta['px_per_mm'])
+    if (origin.shape!=(2,) or not np.isfinite(origin).all() or
+            not np.isfinite(scale) or scale<=0 or 'camera_basis' not in meta):
+        raise ValueError('Missing calibrated scale, image origin or ray frame')
+    row.update(cornea_origin_px=origin.tolist(),px_per_mm=scale)
+    center,valid = project(np.zeros(2),camera)
+    for name,prediction in [('pupil',center if valid else None),
+                            ('glint',glint(camera,fit['reflection']) if fit['reflection'] is not None else None)]:
+        if prediction is None:
+            continue
+        location = origin+prediction*scale
+        mark = row[name]
+        mark['predicted_px'] = location.tolist()
+        if m[name] is None:
+            continue
+        residual = location-m[name]
+        mark['error_px'] = residual.tolist()
+        mark['within_half_pixel'] = bool(mark['subpixel'] and np.linalg.norm(residual)<=.5)
+        if name=='pupil' and row['width_px']>1:
+            row['gaze_error_widths'] = (residual/row['width_px']).tolist()
+    return row
 
 
 def _arc(fit):
@@ -307,6 +562,7 @@ def bake(directory, eye_views, *, size=192):
 
     Each entry is (RGB8, 478x2 pixel landmarks[, {'yaw': degrees, 'key': degrees}]).
     Angles are optional and can also be keyed separately by anatomical side.
+    For posed data pass the result of registration() for each anatomical side.
     """
     if type(size) is not int or not 48 <= size <= 512:
         raise ValueError('Invalid optical resolution')
@@ -327,21 +583,26 @@ def bake(directory, eye_views, *, size=192):
                 row['reason'] = source.get('reason','Occluded iris')
                 continue
             optics = meta.get(side,meta)
-            yaw = float(optics.get('yaw',0.))
+            yaw = optics.get('camera_basis',optics.get('yaw',0.))
+            direction = frame(yaw)[2]
             fit = _fit(image,points,side,yaw)
             if fit is None:
                 row['reason'] = 'Insufficient optical support'
                 continue
-            fit['marks'] = _observations(fit)
-            fit['key'] = optics.get('key')
+            fit['marks'] = _observations(fit,optics.get('witness'))
+            fit['key'] = optics.get('key_direction',optics.get('key'))
+            fit['reflection'] = optics.get('glint_direction',fit['key'])
             fit['colour'],fit['valid'] = _annulus(fit,size)
             covered = int(fit['valid'].sum())
             row.update(status='observed' if covered >= 24 else 'unavailable',
-                       yaw=yaw, yaw_assumed='yaw' not in optics, observed_pixels=source['pixels'],
+                       yaw=float(np.degrees(np.arctan2(direction[0],direction[2]))),
+                       pitch=float(np.degrees(np.arcsin(direction[1]))),
+                       yaw_assumed='yaw' not in optics and 'camera_basis' not in optics,
+                       observed_pixels=source['pixels'], **_metrics(fit,optics),
                        sectors=source['angular_sectors'], covered_texels=covered, **_arc(fit))
             if covered >= 24:
                 observations[-1] = (row,fit)
-    report = dict(file='portrait-optics.npz', schema=1, size=size, eyes={}, rendered_approval=False,
+    report = dict(file='portrait-optics.npz', schema=2, size=size, eyes={}, rendered_approval=False,
                   model='spherical cornea, synthetic fibre depth, sparse observed sRGB annulus')
     maps = {}
     for side, rows in prepared.items():
@@ -352,17 +613,24 @@ def bake(directory, eye_views, *, size=192):
         donor, chosen = max(available,key=lambda a:(a[0]['observed_pixels'],a[0]['sectors']))
         record['donor'] = donor['index']
         for target, fit in available:
+            if target is donor or 'camera_basis' in target:
+                optical = layers(size,phase=.07 if side=='L' else 0.,yaw=fit['yaw'],
+                                 key=fit['key'] if fit['key'] is not None else 32.)
+                target.update(shadow_texels=int(optical['shadow'].sum()),key_assumed=fit['key'] is None,
+                              parallax_peak_mm=float(np.linalg.norm(optical['parallax'],axis=-1).max()))
+                optical.update(film(fit,size))
+                prefix = side+'_' if target is donor else side+'_view'+str(target['index'])+'_'
+                target['field_prefix'] = prefix
+                if target is donor:
+                    record.update(shadow_texels=target['shadow_texels'],key_assumed=target['key_assumed'])
+                    optical.update(observed_srgb=chosen['colour'], observed=chosen['valid'])
+                maps.update({prefix+name:field for name,field in optical.items()})
             if target is donor:
                 continue
             use = chosen['valid'] & fit['valid']
-            target.update(_project_marks(chosen,fit,fit['key']), common_texels=int(use.sum()))
+            target.update(_project_marks(chosen,fit,fit['reflection']), common_texels=int(use.sum()))
             if use.sum() >= 24:
                 target['observed_rgb_error'] = float(np.mean(np.abs(chosen['colour'][use]-fit['colour'][use])))
-        optical = layers(size,phase=.07 if side=='L' else 0.,yaw=chosen['yaw'],
-                         key=chosen['key'] if chosen['key'] is not None else 32.)
-        record.update(shadow_texels=int(optical['shadow'].sum()), key_assumed=chosen['key'] is None)
-        optical.update(film(chosen,size), observed_srgb=chosen['colour'], observed=chosen['valid'])
-        maps.update({side+'_'+name:field for name,field in optical.items()})
     output = Path(directory)/report['file']
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         path = Path(tmp)/output.name

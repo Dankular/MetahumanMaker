@@ -26,6 +26,33 @@ def run(section, **kwargs):
 
 @unittest.skipUnless(IGL, 'Install libigl in the geometry worker')
 class Geometry(unittest.TestCase):
+    @unittest.skipUnless(all(importlib.util.find_spec(k) for k in ('ipctk', 'skimage', 'fast_simplification')),
+                         'Optional signed distance and CCD tools')
+    def test_partition_keeps_a_measured_envelope_and_rejects_bad_budget(self):
+        from scipy.spatial import ConvexHull
+        from itertools import product
+        points = np.array(list(product((-1., 1.), repeat=3)))
+        faces = ConvexHull(points).simplices.copy()
+        reverse = np.linalg.det(points[faces]) < 0.
+        faces[reverse] = faces[reverse, ::-1]
+        first = (points, faces)
+        second = (points + [1.8, 0., 0.], faces)
+        # A nearby moving exterior rules out uniform expansion on this face.
+        outside = (points + [3.95, 0., 0.], faces)
+        settings = dict(source_cm3=[8., 8.], max_loss_fraction=.1, contact_mm=.05,
+                        interface_mm=.8, extension_mm=.7, reach_mm=1.5, pitch_mm=.53,
+                        target_faces=[2000, 2000], max_samples=400000,
+                        skin_views=[outside], skin_margin_mm=1.)
+        pair, report = anatomy.partition(first, second, **settings)
+        self.assertAlmostEqual(report['intersection_cm3'], .8)
+        self.assertTrue(report['native_rebind_required'])
+        self.assertFalse(report['static_ccd']['uncertified'])
+        self.assertLess(pair[1][0][:, 0].max(), outside[0][:, 0].min() - .1 + 1.e-6)
+        with self.assertRaisesRegex(ValueError, 'sampling budget'):
+            anatomy.partition(first, second, **dict(settings, max_samples=100))
+        with self.assertRaisesRegex(ValueError, 'bounds'):
+            anatomy.partition(first, second, **dict(settings, extension_mm=2.))
+
     def test_interior_tet_particles_do_not_create_boundary_holes(self):
         self.assertTrue(anatomy._closed(TRIANGLES * 2))
         self.assertFalse(anatomy._closed((TRIANGLES * 2)[:-1]))

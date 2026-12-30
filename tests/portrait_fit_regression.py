@@ -148,8 +148,54 @@ class Geometry(unittest.TestCase):
         views[1]['captures'][1]['camera']['focal'] += 1.
         self.assertEqual(fit.refine(request)['status'],'hold')
 
+    def test_shared_delta_follows_both_poses_and_requires_exact_bind(self):
+        requests = []
+        goal = self.base.copy()
+        goal[0,0] += .05
+        for i,angle in enumerate([0.,.20]):
+            basis = fit.photo.rotation([0.,0.,angle])
+            posed = self.base@basis.T+[i,0.,0.]
+            target = goal@basis.T+[i,0.,0.]
+            v = view(posed,{'cheek.R':[0]},'primary' if not i else 'support')
+            v['camera']['at'][0] = i*.3
+            v.update(target=fit.project(target,v['camera']).tolist(),vertices=posed,
+                     rest_to_pose=dict(linear=np.tile(basis,(4,1,1)),offset=np.tile([i,0.,0.],(4,1))),
+                     hair_clear={'cheek.R':True},tests={'edge':paired()})
+            receipt(v)
+            requests.append(v)
+        req = dict(vertices=self.base,views=requests,triangles=self.tri)
+        layer = fit.refine(req)['candidate']['shared']['cheek.R']
+        self.assertEqual(layer['source'],'bind_corrective')
+        self.assertGreater(layer['evidence']['support']['gain_px'][0],1.9)
+        requests[1]['rest_to_pose']['offset'][0,0] += 1
+        with self.assertRaises(ValueError):
+            fit.refine(req)
+
 
 class Appearance(unittest.TestCase):
+    def test_pupil_motion_and_colour_are_independent(self):
+        points = np.zeros((478,2))
+        points[133,0] = 100
+        points[263,0] = 200
+        points[362,0] = 100
+        points[[144,145,153],1] = 30.
+        def capture(offset):
+            return dict(points=points,pupil=dict(R=dict(gate=[120.,100.+offset],resolved=True)),
+                        lid_visible={'R':True},iris=dict(L=dict(depth=.4)))
+        data = surface.image_evidence(capture(0.),capture(-2.),capture(-2.01))
+        self.assertFalse(data['L']['pupil_px']['observed'])
+        self.assertTrue(data['L']['iris_depth']['observed'])
+        self.assertTrue(data['R']['aperture']['observed'])
+        raw = {'eyeLookDownR':.3}
+        def project(p):
+            return dict(R=[120.,80.+60.*p['eyeLookDownR']],L=[200.,100.],lids=np.zeros((12,2)))
+        proposal = surface.gaze_trial(data,raw,project,project(raw))
+        self.assertEqual(proposal['L']['status'],'hold')
+        self.assertAlmostEqual(proposal['R']['axes']['eyeLookDownR']['value'],1./3.)
+        def coupled(p):
+            return dict(project(p),lids=np.full((12,2),50.*(p['eyeLookDownR']-.3)))
+        self.assertEqual(surface.gaze_trial(data,raw,coupled,project(raw))['R']['status'],'hold')
+
     def test_lower_strips_only_on_turned_guide(self):
         data = dict(points=[[[0,0,2],[0,0,1],[0,0,0],[0,0,-1],[0,0,-.8]]],
                     upper=[[False,True,False,False,False]],middle=[[False,False,False,True,False]],

@@ -4,6 +4,10 @@ The host provides its active map stack and redraw callback. Inputs are
 already verified textures paired with their source digests. Nothing is saved.
 """
 import math
+import re
+import json
+import hashlib
+from pathlib import Path
 
 GROUP = {
     "lipUpper": "lips",
@@ -97,3 +101,119 @@ def readback(live, skin):
            for k in slots):
         raise RuntimeError('Makeup was lost during the skin update')
     return {name:active[k] for k,name in slots.items()}
+
+
+# All appearance sliders are relative to the registered shot, never the last preview.
+TINTS = dict(lips='Lip colour', liner='Liner', wings='Wings', lower='Lower liner',
+             brows='Brow pigment', blush='Cheek colour', wash='Eye colour wash',
+             mark='Face marks', cleanup='Edge cleanup')
+ZONES = dict(GROUP)
+for _key, _channel in (('lower','lower'), ('sweep','wings'), ('blush','blush'),
+                       ('wash','wash'), ('mark','mark'), ('halo','cleanup'), ('clear','cleanup')):
+    for _side in 'LR':
+        ZONES[_key + _side] = _channel
+
+
+def adjust(fitted, controls):
+    if set(controls) - set(TINTS) or set(fitted) - set(ZONES):
+        raise ValueError('Unknown makeup channel')
+    for value in [*fitted.values(), *controls.values()]:
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
+            raise ValueError('Use finite makeup weights from zero to one')
+    return {k:v * controls.get(ZONES[k], 1.) for k,v in fitted.items()
+            if v * controls.get(ZONES[k], 1.) > .0005}
+
+
+def recipe(folder, plan, fitted, *, native_mesh):
+    """Describe a verified set of signed UV fields without copying the character."""
+    if not re.fullmatch('[a-f0-9]{64}', native_mesh):
+        raise ValueError('A native face fingerprint is required')
+    source = plan['schema']
+    if source not in {f'native-makeup-v{i}' for i in range(1,5)}:
+        raise ValueError('Unknown makeup fit')
+    version = int(source[-1])
+    layers = {}
+    for key, (sha, amount) in fitted.items():
+        if key not in ZONES or not re.fullmatch('[a-f0-9]{64}', sha):
+            raise ValueError('Invalid makeup field')
+        if key in GROUP or key in EYE_VARIANTS:
+            if plan['regions'][key]['sha256'] != sha:
+                raise ValueError('Different calibrated pigment ' + key)
+            v = 3 if key in GROUP and version == 4 else version
+            path = (f'v{v}/' if v > 1 else '') + key + '.exr'
+        else:
+            path = 'finish/' + sha + '.exr'
+        layers[key] = dict(file=path, sha256=sha, weight=amount)
+    doc = dict(schema='maker-makeup-1', native_mesh=native_mesh, layers=layers)
+    fields(folder, doc)
+    return doc
+
+
+def fields(folder, doc):
+    """Accept only flat signed EXR fields under the selected makeup folder."""
+    root = Path(folder).resolve()
+    if (doc['schema'] != 'maker-makeup-1' or not doc['layers'] or
+            not re.fullmatch('[0-9a-f]{64}', doc['native_mesh'])):
+        raise ValueError('Choose a Maker makeup fit')
+    adjust({k:v['weight'] for k,v in doc['layers'].items()}, {})
+    result = {}
+    for key, row in doc['layers'].items():
+        name = row['file']
+        if not re.fullmatch(r'(?:(?:v[234]|finish)/)?[A-Za-z0-9_]{1,64}\.exr', name):
+            raise ValueError('Invalid makeup field location')
+        path = (root/name).resolve()
+        if (not path.is_relative_to(root) or not path.is_file() or path.stat().st_size > 16*1024**2
+                or hashlib.sha256(path.read_bytes()).hexdigest() != row['sha256']):
+            raise ValueError('Changed makeup field ' + key)
+        result[key] = path
+    return result
+
+
+def mesh_digest(unreal, face):
+    from array import array
+    system = unreal.get_editor_subsystem(unreal.MetaHumanCharacterEditorSubsystem)
+    mesh = face.get_editor_property('skeletal_mesh_asset')
+    points = system.get_mesh_data_for_conforming(mesh)[0][:24049]
+    if len(points) != 24049:
+        raise ValueError('Use the native fitted face LOD0')
+    return hashlib.sha256(array('f', (v for p in points for v in (p.x,p.y,p.z))).tobytes()).hexdigest()
+
+
+def preview(unreal, face, material, settings, composite):
+    """Draw onto a private head material from its unmodified colour source."""
+    src = Path(settings['file']).resolve()
+    if src.suffix.lower() != '.json' or src.stat().st_size > 65536:
+        raise ValueError('Select a makeup recipe')
+    raw = src.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != settings['sha256']:
+        raise ValueError('Reopen the updated makeup fit')
+    doc = json.loads(raw)
+    if doc['native_mesh'] != mesh_digest(unreal,face):
+        raise ValueError('Choose makeup fitted to this native head')
+    paths = fields(src.parent, doc)
+    gains = adjust({k:v['weight'] for k,v in doc['layers'].items()}, settings['controls'])
+    source = material.get_texture_parameter_value('Basecolor')
+    if not source:
+        raise ValueError('The head needs a base colour texture')
+    if not gains:
+        return None, gains
+    rl, world = unreal.RenderingLibrary, face.get_world()
+    maps = []
+    for key, amount in gains.items():
+        texture = rl.import_file_as_texture2d(world, paths[key].as_posix())
+        if not texture or texture.blueprint_get_size_x() != 1024 or texture.blueprint_get_size_y() != 1024:
+            raise ValueError('Invalid native makeup map ' + key)
+        maps.append((texture, amount))
+    target = rl.create_render_target2d(world, 1024, 1024, unreal.TextureRenderTargetFormat.RTF_RGBA16F)
+    if not target:
+        raise RuntimeError('No private makeup target')
+    try:
+        composite(unreal, world, target, source, maps)
+        material.set_texture_parameter_value('Basecolor', target)
+        if material.get_texture_parameter_value('Basecolor') != target:
+            raise RuntimeError('Makeup target did not reach the live head')
+    except Exception:
+        material.set_texture_parameter_value('Basecolor', source)
+        rl.release_render_target2d(target)
+        raise
+    return target, gains

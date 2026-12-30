@@ -3,6 +3,7 @@ import json,math,runpy,uuid
 from pathlib import Path
 
 NORMAL='Normal Global Strength Post-Bake'
+EDITABLE='Normal Global Strength'
 MICRO='Micro Skin Normal Strength'
 
 
@@ -32,8 +33,9 @@ def info(unreal,actor):
     index=names.index('head_shader_shader');material=face.get_material(index)
     if not material:return None
     values=uniforms(unreal,material)
-    if NORMAL not in values['scalars']:return None
-    return dict(index=index,material=material.get_path_name(),normal=values['scalars'][NORMAL],micro=values['scalars'].get(MICRO),uniforms=values)
+    key = NORMAL if NORMAL in values['scalars'] else EDITABLE
+    if key not in values['scalars']:return None
+    return dict(index=index,material=material.get_path_name(),normal_key=key,normal=values['scalars'][key],micro=values['scalars'].get(MICRO),uniforms=values)
 
 
 def objects(unreal):
@@ -101,7 +103,7 @@ def rollback(unreal,actor,state,snapshot):
     face=face_component(unreal,actor);assign_overrides(unreal,face,snapshot['overrides']);state['look']=snapshot['look']
     if snapshot['held']:
         objects(unreal)[state['origin']]=snapshot['held'];material=snapshot['held']['preview']
-        for key in [NORMAL,MICRO]:
+        for key in [snapshot['info']['normal_key'],MICRO]:
             value=snapshot['info']['uniforms']['scalars'].get(key)
             if value is not None:material.set_scalar_parameter_value(key,value)
     else:objects(unreal).pop(state['origin'],None)
@@ -132,7 +134,7 @@ def _skin(unreal,actor,state,values):
         material = _private(unreal, actor, original, current['uniforms'])
         before=list(face.get_editor_property('override_materials'));objects(unreal)[state['origin']]=dict(before_material=original,before_override=before[current['index']] if current['index']<len(before) else None,preview=material)
         state['look']=dict(index=current['index'],before_array_length=len(before),before_uniforms=stable(current['uniforms']),preview_material=material.get_path_name());face.set_material(current['index'],material)
-    material=objects(unreal)[state['origin']]['preview'];material.set_scalar_parameter_value(NORMAL,float(values['normal']))
+    material=objects(unreal)[state['origin']]['preview'];material.set_scalar_parameter_value(current['normal_key'],float(values['normal']))
     if 'micro' in values:material.set_scalar_parameter_value(MICRO,float(values['micro']))
     state['look']['expected_uniforms']=stable(uniforms(unreal,material));state['look']['values']=dict(values)
 
@@ -143,11 +145,21 @@ def apply(unreal, actor, state, values):
     if values is not None and not isinstance(values, dict):
         raise ValueError('Invalid native look settings')
     controls = values.get('portrait') if values else None
+    makeup = values.get('makeup') if values else None
     if controls is not None:
         _portrait()['validate'](controls)
-    if (state.get('look') or {}).get('portrait') or controls:
+    previous = state.get('look') or {}
+    if previous.get('portrait') or controls or previous.get('makeup') or makeup:
         restore(unreal, actor, state)
-    _skin(unreal, actor, state, None if values is None else {k:v for k,v in values.items() if k != 'portrait'})
+    _skin(unreal, actor, state, None if values is None else {k:v for k,v in values.items() if k not in ('portrait', 'makeup')})
+    if makeup:
+        api = runpy.run_path(str(Path(__file__).with_name('portrait_makeup.py')))
+        held = objects(unreal)[state['origin']]
+        target, applied = api['preview'](unreal, face_component(unreal,actor),
+                                         held['preview'], makeup, _portrait()['composite'])
+        held['makeup_target'] = target
+        state['look'].update(makeup=makeup, makeup_readback=applied,
+                             expected_uniforms=stable(uniforms(unreal, held['preview'])))
     if not controls:
         return
     face = face_component(unreal, actor)
@@ -179,7 +191,9 @@ def blueprint(unreal,actor):
 def saved_preflight(unreal,actor,state):
     guard(unreal,actor,state)
     if not state.get('look'):raise ValueError('Preview a skin adjustment before saving')
-    if state['look'].get('portrait'):
+    if NORMAL not in state['look']['before_uniforms']['scalars']:
+        raise ValueError('The editable shader supports temporary tuning. Assemble the character before saving.')
+    if state['look'].get('portrait') or state['look'].get('makeup'):
         raise ValueError('Disable the temporary portrait controls before saving normal tuning')
     bp=blueprint(unreal,actor);helper=runpy.run_path(str(Path(__file__).with_name('unreal_skin_normal_response.py')));face,index=helper['_face'](unreal,bp);material=face.get_material(index)
     if not isinstance(material,unreal.MaterialInstanceConstant) or stable(uniforms(unreal,material))!=state['look']['before_uniforms']:raise ValueError('The actor has separate skin edits; save those to its blueprint before saving this tuning')

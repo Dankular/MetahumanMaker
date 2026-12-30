@@ -1,5 +1,6 @@
 """Headless Blender registration, rest/posed export and reversible eye nodes."""
 from pathlib import Path
+import hashlib
 import sys
 import tempfile
 
@@ -53,6 +54,25 @@ def check(directory):
     assert scene.cm_features.portrait_region == 'AUTO'
     assert scene.cm_face_review.portrait_depth == 1.
     assert not scene.cm_face_review.look_portrait
+    from create_metahuman import native_face_review as review
+    look = scene.cm_face_review
+    assert not look.look_makeup
+    look.look_enabled = True
+    look.look_makeup = True
+    recipe = directory/'maker.json'
+    recipe.write_bytes(b'{}')
+    look.makeup_fit = str(recipe)
+    look.makeup_liner = .25
+    look.makeup_lower = 0.
+    options = review.look_values(look)['makeup']
+    assert Path(options['file']) == recipe.resolve()
+    assert options['sha256'] == hashlib.sha256(b'{}').hexdigest()
+    assert options['controls']['liner'] == .25 and options['controls']['lower'] == 0.
+    assert sorted(options['controls']) == sorted(review.TINTS)
+    look.look_makeup = False
+    assert 'makeup' not in review.look_values(look)
+    look.look_enabled = False
+    assert review.look_values(look) is None
     bpy.ops.mesh.primitive_plane_add()
     obj = bpy.context.object
     group = obj.vertex_groups.new(name='FACIAL_L_Cheek')

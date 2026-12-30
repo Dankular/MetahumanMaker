@@ -240,32 +240,53 @@ def mount_fields(unreal, face, live, base, version, digest, candidate, source, c
 
     handles = []
     wet, dry = load('lip_wet'), load('lip_dry')
-    eyes = {'left':'iris_normal.L', 'right':'iris_normal.R'}
     installed = []
+    held = {}
+    indices = slots(face, {'iris':1.})
+    materials = {side:face.get_material(indices[role]) for side,role in [('L','left'),('R','right')]}
+    if (materials['L'] == materials['R'] or
+            not all(isinstance(m, unreal.MaterialInstanceDynamic) for m in materials.values())):
+        raise ValueError('An independent dynamic material is required for each eye')
     try:
-        # Keep the original pair when an eye did not have usable observations.
-        if all(name in fields for name in eyes.values()):
-            indices = slots(face, {'iris':1.})
-            for side, name in eyes.items():
-                mat = face.get_material(indices[side])
-                if not isinstance(mat, unreal.MaterialInstanceDynamic) or any(m == mat for m,_,_,_ in handles):
-                    raise ValueError('An independent dynamic material is required for each eye')
-                old = mat.get_texture_parameter_value('Iris Normal')
+        # Keep both originals for an incomplete pair or an unsupported texture layout.
+        for channel, parameter in [('iris_normal','Iris Normal'), ('wet','Sclera Normal'),
+                                   ('vessel','Sclera Basecolor')]:
+            pair = {side:channel + '.' + side for side in 'LR'}
+            if not all(name in fields for name in pair.values()):
+                held[channel] = 'incomplete pair'
+                continue
+            pending = []
+            for side, role in [('L','left'), ('R','right')]:
+                name = pair[side]
+                mat = materials[side]
+                info = fields[name]
+                old = mat.get_texture_parameter_value(parameter)
                 if not old:
-                    raise ValueError('No native iris normal')
+                    held[channel] = 'missing native ' + parameter
+                    break
+                if channel != 'iris_normal':
+                    if info['parameter'] != parameter or info['slot'] != indices[role]:
+                        raise ValueError('Mislabeled eye field ' + name)
+                    if old.get_path_name() != info['prior']:
+                        held[channel] = 'different native source in ' + side
+                        break
+                pending.append((name, mat, old))
+            if len(pending) != 2:
+                continue
+            for name, mat, old in pending:
                 texture = load(name)
                 target = create_target()
                 if not target:
                     raise RuntimeError('No linear render target for ' + name)
-                handles.append((mat, 'Iris Normal', old, target))
+                handles.append((mat, parameter, old, target))
                 draw(target, texture, [])
-                mat.set_texture_parameter_value('Iris Normal', target)
-                if mat.get_texture_parameter_value('Iris Normal') != target:
-                    raise RuntimeError('Iris normal override failed')
+                mat.set_texture_parameter_value(parameter, target)
+                if mat.get_texture_parameter_value(parameter) != target:
+                    raise RuntimeError('Eye texture override failed for ' + name)
                 installed.append(name)
         live['maps'].update(maker_lip_wet=wet, maker_lip_dry=dry)
         live['portrait_fields'] = dict(version=version, handles=handles,
-            installed=['lip_wet', 'lip_dry', *installed], source=digest)
+            installed=['lip_wet', 'lip_dry', *installed], held=held, source=digest)
     except Exception:
         _release(unreal, handles)
         raise
@@ -292,7 +313,7 @@ def check_fields(live):
     data = live['portrait_fields']
     for mat, slot, _, target in data['handles']:
         if mat.get_texture_parameter_value(slot) != target:
-            raise RuntimeError('A fitted iris material was replaced')
+            raise RuntimeError('A fitted eye material was replaced')
     key = ('', 'Roughness')
     weights = dict(live['previous'][key])
     if (any(weights.get(k, 0.) <= 0. for k in ('maker_lip_wet', 'maker_lip_dry'))
@@ -338,3 +359,17 @@ def groom_state(u, face, components, *, source=None):
             raise RuntimeError('Empty fitted groom ' + name)
         result[name] = dict(curves=count, transferred=source is not None, visible=True)
     return result
+
+
+def composite(u, world, target, source, layers):
+    """Composite signed, linear RGB deltas. Preserve the underlying native map."""
+    rl = u.RenderingLibrary
+    canvas,extent,ctx=rl.begin_draw_canvas_to_render_target(world,target)
+    zero,one=u.Vector2D(0.,0.),u.Vector2D(1.,1.)
+    try:
+        canvas.draw_texture(source,zero,extent,zero,one,blend_mode=u.BlendMode.BLEND_OPAQUE)
+        for tex,gain in layers:
+            if abs(gain)<.00001:continue
+            canvas.draw_texture(tex,zero,extent,zero,one,u.LinearColor(gain,gain,gain,1.),u.BlendMode.BLEND_ADDITIVE)
+    finally:
+        rl.end_draw_canvas_to_render_target(world,ctx)

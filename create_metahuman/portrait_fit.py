@@ -78,6 +78,17 @@ class _View:
         self.src, self.name, self.role = src, src['name'], src['role']
         self.camera = src['camera']
         self.vertices = _array(src.get('vertices', base), base.shape)
+        self.linear = None
+        self.common_frame = np.array_equal(self.vertices,base)
+        if 'rest_to_pose' in src:
+            transform = src['rest_to_pose']
+            self.linear = _array(transform['linear'],(len(base),3,3))
+            shift = _array(transform['offset'],base.shape)
+            predicted = self.warp(base)+shift
+            if (np.max(np.linalg.norm(predicted-self.vertices,axis=1))>1.e-4
+                    or np.any(np.linalg.det(self.linear)<=1.e-6)):
+                raise ValueError('Pose transform does not reproduce this head')
+            self.common_frame = True
         target = self.target = _array(src['target'])
         n = len(target)
         if target.shape != (n, 2) or not n:
@@ -112,6 +123,9 @@ class _View:
         points = np.sum(vertices[self.ids]*self.weights[..., None], axis=1)
         return project(points, self.camera)
 
+    def warp(self,delta):
+        return delta if self.linear is None else np.einsum('nij,nj->ni',self.linear,delta)
+
     def rows(self, region):
         ids = self.groups.get(region, np.empty(0, int))
         return ids[self.visible[ids]]
@@ -121,8 +135,10 @@ class _View:
             return False
         if self.role != 'primary' and not self.src.get('camera_checked'):
             return False
-        if region.startswith(('brow.', 'cheek.', 'jaw.')) and not self.src.get('hair_clear'):
-            return False
+        if region.startswith(('brow.', 'cheek.', 'jaw.')):
+            clear = self.src.get('hair_clear')
+            if not (clear.get(region,False) if isinstance(clear,dict) else clear):
+                return False
         return True
 
     def residual(self, xy):
@@ -212,6 +228,7 @@ def _solve(tag, views, controls, triangles, seal):
             if 'lip' in v.groups and np.any(np.abs(w[v.ids[v.groups['lip']]]) > 1e-8):
                 return None, 'control moves protected lip'
     v = views[0]
+    shared = len(views)>1
     # Native cameras are Y-down. The Maker photo convention is Y-up.
     down = _axes(v.camera)[1] * (1 if isinstance(v.camera, dict) else -1)
     axis = down if brow else -down
@@ -225,7 +242,7 @@ def _solve(tag, views, controls, triangles, seal):
         before = view.residual(view.xy)
         if np.max(np.linalg.norm(before[rows],axis=1)-view.noise[rows]) <= 0:
             return None, 'target within repeat variation'
-        moved = [view.evaluate(view.vertices+1e-4*m) for m in modes]
+        moved = [view.evaluate(view.vertices+1e-4*(view.warp(m) if shared else m)) for m in modes]
         columns = [(view.residual(xy)-before)/1e-4 for xy in moved]
         design.append(np.stack(columns,axis=-1)[rows].reshape(-1,len(modes)))
         goal.append(-before[rows].ravel())
@@ -276,10 +293,11 @@ def _solve(tag, views, controls, triangles, seal):
             continue
         evidence = {}
         for view in views:
-            guard = _mesh_guard(view.vertices, delta, triangles)
+            local = view.warp(delta) if shared else delta
+            guard = _mesh_guard(view.vertices, local, triangles)
             if 'blocked' in guard:
                 break
-            xy = view.evaluate(view.vertices+delta)
+            xy = view.evaluate(view.vertices+local)
             rows = view.rows(tag)
             before, after = view.residual(view.xy), view.residual(xy)
             gain = np.linalg.norm(before,axis=1)-np.linalg.norm(after,axis=1)
@@ -301,7 +319,9 @@ def _solve(tag, views, controls, triangles, seal):
                 break
             layer = dict(tag=tag, indices=ids.tolist(), delta_cm=delta[ids].tolist(),
                          source='skin' if named else 'landmark', excluded=excluded, evidence=evidence)
-            if rebaked:
+            if shared and any(view.linear is not None for view in views):
+                layer['source'] = 'bind_corrective'
+            elif rebaked:
                 # Projected contact corrections require a vertex corrective.
                 # Emitting the unmodified joint field would reopen the seal.
                 layer['source'] = 'paired_contact'
@@ -346,7 +366,7 @@ def refine(request):
             if len(source)!=len(views) or len({v.src.get('source',v.name) for v in source})<2:
                 held[tag] = 'two independent clear views and every applicable angle required'
                 continue
-            if any(v.src.get('vertices') is not None for v in source):
+            if not all(v.common_frame for v in source):
                 held[tag] = 'shared shape requires common coordinates, not unmatched posed frames'
                 continue
             if not surface.shape_ready(tag, checks):
