@@ -1,0 +1,100 @@
+"""Headless Blender registration, rest/posed export and reversible eye nodes."""
+from pathlib import Path
+import sys
+import tempfile
+
+import bpy
+import numpy as np
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import create_metahuman as maker
+from create_metahuman import eye_appearance, portrait_optics_nodes, skin_uv
+
+
+def prepared_eye():
+    material = bpy.data.materials.new('Prepared Test')
+    material.use_nodes = True
+    tree = material.node_tree
+    def node(name, operation=None):
+        n = tree.nodes.new('ShaderNode'+name)
+        if operation:
+            n.operation = operation
+        return n
+    link = tree.links.new
+    shader = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')
+    mix = node('MixRGB')
+    link(mix.outputs[0],shader.inputs['Base Color'])
+    uv = node('TexCoord').outputs['UV']
+    distance = node('VectorMath','DISTANCE')
+    subtract = node('VectorMath','SUBTRACT')
+    scale = node('VectorMath','SCALE')
+    offset = node('VectorMath','ADD')
+    for n in (distance,subtract,offset):
+        n.inputs[1].default_value = (.5,.5,0.)
+    link(uv,distance.inputs[0])
+    link(uv,subtract.inputs[0])
+    link(subtract.outputs[0],scale.inputs[0])
+    scale.inputs['Scale'].default_value = 1.
+    link(scale.outputs[0],offset.inputs[0])
+    mask = node('Math','LESS_THAN')
+    link(distance.outputs['Value'], mask.inputs[0])
+    mask.inputs[1].default_value = .16
+    link(mask.outputs[0],mix.inputs[0])
+    for i in (1,2):
+        tex = node('TexImage')
+        tex.image = bpy.data.images.new('Fixture',width=16,height=16)
+        link(offset.outputs[0] if i==2 else uv,tex.inputs['Vector'])
+        link(tex.outputs['Color'],mix.inputs[i])
+    return material,shader
+
+
+def check(directory):
+    scene = bpy.context.scene
+    assert scene.cm_features.portrait_region == 'AUTO'
+    assert scene.cm_face_review.portrait_depth == 1.
+    assert not scene.cm_face_review.look_portrait
+    bpy.ops.mesh.primitive_plane_add()
+    obj = bpy.context.object
+    group = obj.vertex_groups.new(name='FACIAL_L_Cheek')
+    group.add(list(range(4)),1.,'REPLACE')
+    obj.shape_key_add(name='Basis')
+    key = obj.shape_key_add(name='Stretch')
+    key.data[1].co.x += .25
+    key.value = 1.
+    bpy.context.view_layer.update()
+    uv_path = directory/'layout.npz'
+    skin_uv.write(obj,uv_path,bpy.context,portrait={'strain':True,'region':'AUTO'})
+    with np.load(uv_path, allow_pickle=False) as data:
+        assert data['portrait_weights'][:,skin_uv.PORTRAIT_ZONES.index('cheek')].min() == 1.
+        assert np.isclose(np.max(np.abs(data['points']-data['portrait_rest'])), .25)
+    normal = np.zeros((64,64,3),np.float32)
+    normal[...,2] = 1.
+    path = directory/'portrait-optics.npz'
+    np.savez(path,L_iris_normal=normal,R_iris_normal=normal.copy())
+    for side in 'LR':
+        material, shader = prepared_eye()
+        tree = material.node_tree
+        base = len(tree.nodes)
+        original = shader.inputs['Coat Weight'].default_value
+        portrait_optics_nodes.apply(material,path,side,.6)
+        assert shader.inputs['Normal'].is_linked
+        assert shader.inputs['Coat Weight'].default_value > 0
+        after = len(tree.nodes)
+        assert after > base
+        portrait_optics_nodes.apply(material,path,side,.4)
+        assert len(tree.nodes) == after
+        eye_appearance.graph(material)
+        portrait_optics_nodes.apply(material,None,side,0.)
+        assert len(tree.nodes) == base
+        assert shader.inputs['Coat Weight'].default_value == original
+        assert not shader.inputs['Normal'].is_linked
+    print('Portrait integration passed',bpy.app.version_string)
+
+
+if __name__ == '__main__':
+    maker.register()
+    try:
+        with tempfile.TemporaryDirectory() as temp:
+            check(Path(temp))
+    finally:
+        maker.unregister()

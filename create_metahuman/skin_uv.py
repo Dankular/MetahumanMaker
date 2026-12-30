@@ -29,7 +29,38 @@ def local_tile(values):
     return values-origin.astype(values.dtype) if np.any(origin) else values,origin
 
 
-def write(obj, path, context=None,*,protect_anatomy=False):
+PORTRAIT_ZONES = ('nose', 'cheek', 'forehead', 'lips', 'orbital', 'roots', 'body', 'ears')
+
+
+def portrait_weights(obj, region):
+    """Native facial influences, or one explicitly selected repair-mask region."""
+    values = np.zeros((len(obj.data.vertices), len(PORTRAIT_ZONES)), np.float32)
+    if region != 'AUTO':
+        values[:, PORTRAIT_ZONES.index(region)] = 1
+        return values
+    groups = {}
+    for group in obj.vertex_groups:
+        key = group.name.casefold()
+        if not key.startswith('facial_'):
+            continue
+        zone = next((name for name, tokens in (
+            ('lips', ('lip', 'mouthcorner')), ('nose', ('nose', 'nostril')),
+            ('orbital', ('eyelid', 'eyelash', 'eyecorner', 'eyelower', 'eyeupper')),
+            ('ears', ('_ear',)), ('roots', ('hair', 'eyebrow')), ('forehead', ('forehead',)),
+            ('cheek', ('cheek', 'nasolabial', 'masseter', 'jawline')))
+            if any(t in key for t in tokens)), None)
+        if zone:
+            groups[group.index] = PORTRAIT_ZONES.index(zone)
+    for vertex in obj.data.vertices:
+        for entry in vertex.groups:
+            if entry.group in groups:
+                values[vertex.index, groups[entry.group]] += entry.weight
+    if not values.any():
+        raise ValueError('No facial weights available. Select a region with an explicit repair mask.')
+    return np.clip(values, 0, 1)
+
+
+def write(obj, path, context=None,*,protect_anatomy=False,portrait=None):
     mesh=obj.data
     if not mesh.uv_layers.active:
         raise ValueError('Texture reconstruction requires the target skin UV layout')
@@ -82,6 +113,10 @@ def write(obj, path, context=None,*,protect_anatomy=False):
             pairs.append([entries[0][0],entries[1][0]])
             centers.append([entries[0][1],entries[1][1]])
     extras={};anatomy=None
+    if portrait:
+        extras['portrait_weights'] = portrait_weights(obj, portrait['region'])
+        if portrait['strain']:
+            extras['portrait_rest'] = points @ matrix[:3,:3].T + matrix[:3,3]
     if protect_anatomy:
         from . import skin_anatomy
         head=context.scene.cm_settings.result if context is not None else None

@@ -131,7 +131,7 @@ def _actor(unreal,path):
 def _report(unreal,state,actor,**extra):
     look=_look_api();skin=look['info'](unreal,actor)
     values={key:skin[key] for key in ('normal','micro')} if skin else None
-    return dict(status='complete',mode=state['mode'],origin=state['origin'],actor=state['actor'],actor_label=state['actor_label'],raw_controls=state['raw_controls'],controls=state['controls'],preview_applied=state['preview_applied'],look_values=values,look_preview=bool(state.get('look')),skin_undo_available=look['undo_available'](unreal,actor),assets_saved=0,comparison=state.get('comparison'),shaded_capture=state.get('shaded_capture'),calibration_capture=state.get('calibration_capture'),calibration_capture_folder=state.get('calibration_capture_folder',''),calibration_capture_attempt=state.get('calibration_capture_attempt'),calibration_preparation=state.get('calibration_preparation'),calibration_preparation_attempt=state.get('calibration_preparation_attempt'),calibration_staging=state.get('calibration_staging'),**extra)
+    return dict(status='complete',mode=state['mode'],origin=state['origin'],actor=state['actor'],actor_label=state['actor_label'],raw_controls=state['raw_controls'],controls=state['controls'],preview_applied=state['preview_applied'],look_values=values,portrait_values=(state.get('look') or {}).get('portrait'),portrait_readback=(state.get('look') or {}).get('readback'),look_preview=bool(state.get('look')),skin_undo_available=look['undo_available'](unreal,actor),assets_saved=0,comparison=state.get('comparison'),shaded_capture=state.get('shaded_capture'),calibration_capture=state.get('calibration_capture'),calibration_capture_folder=state.get('calibration_capture_folder',''),calibration_capture_attempt=state.get('calibration_capture_attempt'),calibration_preparation=state.get('calibration_preparation'),calibration_preparation_attempt=state.get('calibration_preparation_attempt'),calibration_staging=state.get('calibration_staging'),**extra)
 
 
 def _begin_render_warmup(unreal,api):
@@ -331,6 +331,16 @@ def dispatch(folder,request):
         comparison=_comparison_api();comparison['guard'](unreal,state)
         if state.get('comparison') and action not in {'APPLY','RESTORE','COMPARE_STAGED','FRAME_COMPARISON'}:raise ValueError('End the temporary comparison before changing saved rig or skin settings')
         if action=='CAPTURE_VIEW':return _capture_view(unreal,folder,state,actor,api)
+        if action=='RENDER_PERSON':
+            budget = runpy.run_path(str(Path(__file__).with_name('resource_budget.py')))
+            budget['require']('fitted portrait', 512*budget['MIB'])
+            budget['require_disk']('fitted portrait', folder, 64*budget['MIB'])
+            render = runpy.run_path(str(Path(__file__).with_name('unreal_portrait_render.py')))
+            still = render['capture_actor'](unreal, actor, Path(folder)/'native-view.png')
+            state['shaded_capture'] = still
+            _write(origin/'session.json', state)
+            active[str(origin)] = state
+            return _report(unreal,state,actor,message='Rendered the clothed character from the current viewing angle.')
         if action=='RESTORE':
             comparison['stop'](unreal,state)
             look['restore'](unreal,actor,state)

@@ -79,9 +79,20 @@ def apply(context):
             raise ValueError('Give each eye its own mesh and one material before adjusting its appearance')
         graph(obj.data.materials[0])
         originals.append(obj.data.materials[0])
+    source = f.generated_head
+    evidence = source.get('cm_portrait_optics') if source else None
+    if evidence and f.portrait_eye_strength:
+        from pathlib import Path
+        import hashlib
+        root = Path(bpy.path.abspath(s.project_dir)).resolve()
+        evidence = (root / evidence).resolve()
+        record = json.loads(source['cm_photo_fit_report'])['portrait_optics']
+        if (not evidence.is_relative_to(root / 'PhotoFits') or evidence.name != 'portrait-optics.npz'
+                or not evidence.is_file() or hashlib.sha256(evidence.read_bytes()).hexdigest() != record['sha256']):
+            raise ValueError('Restore or rebuild the accepted iris maps in this character project')
     copies = []
     try:
-        for original in originals:
+        for side, original in zip('LR', originals, strict=True):
             material = original.copy()
             copies.append(material)
             mix, mask, scale = graph(material)
@@ -102,6 +113,10 @@ def apply(context):
                     tree.links.new(image.outputs['Color'], gain.inputs[1])
                     tree.links.new(gain.outputs[0], mix.inputs[index])
                 gain.inputs[2].default_value = (2 ** exposure,) * 3 + (1,)
+            if (evidence and f.portrait_eye_strength) or 'cm_portrait_coat' in material:
+                from . import portrait_optics_nodes
+                portrait_optics_nodes.apply(material, evidence, side,
+                                            f.portrait_eye_strength if evidence else 0.)
             material['cm_eye_appearance'] = True
         for obj, material in zip(subjects, copies):
             obj.data.materials[0] = material
@@ -187,6 +202,8 @@ def draw(layout, context):
             local.prop(f, 'eye_iris_exposure', text='Iris Exposure')
             local.prop(f, 'eye_sclera_exposure', text='Sclera Exposure')
             local.prop(f, 'eye_iris_radius', text='Iris Size')
+            if f.generated_head and f.generated_head.get('cm_portrait_optics'):
+                local.prop(f, 'portrait_eye_strength', slider=True)
             local.operator('cm.eye_appearance', icon='MATERIAL')
         local.prop(f,'eye_hidden_pigment')
         local.operator('cm.cancel_eye_color' if eye_color_jobs.running() else 'cm.source_eye_color',icon='IMAGE_DATA')

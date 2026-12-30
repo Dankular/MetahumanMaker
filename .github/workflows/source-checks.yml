@@ -10,6 +10,9 @@ permissions:
 
 jobs:
   source:
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -24,7 +27,7 @@ jobs:
           python-version: '3.12'
       - run: python tests/release_source.py
       - run: python tests/native_assembly_memory.py
-      - run: python -m pip install numpy==2.5.4 scipy==1.18.0
+      - run: python -m pip install numpy==2.5.4 scipy==1.18.0 pillow
       - run: python tests/photo_multiview.py
       - run: python tests/photo_eyes.py
       - run: python tests/photo_visibility.py
@@ -32,4 +35,10 @@ jobs:
       - run: python tests/photo_wrap_conditioning.py
       - run: python tests/groom_group_mapping.py
       - run: python tests/groom_lod_warp.py
+      - run: python tests/portrait.py
+      - run: python tests/portrait_anatomy.py
+      - run: python tests/portrait_fields_validation.py
+      - run: python tests/portrait_fit_regression.py
+      - run: python tests/portrait_optics_validation.py
+      - run: python tests/portrait_runtime.py
       - run: python tools/source_release.py --archive

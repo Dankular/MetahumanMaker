@@ -47,6 +47,7 @@ def run(request, folder):
     if request.get('precision') and request.get('scalp_outline'):
         from photo_precision_core import scalp_observation
         views[0]['scalp']=scalp_observation(np.asarray(image),pixels)
+    eye_views = [(np.asarray(image), pixels)] if request.get('portrait_optics') else []
     review_views = []
     supporting = request.get('supporting_photos', [])
     if supporting:
@@ -69,6 +70,8 @@ def run(request, folder):
                     raise ValueError(entry['name'] + ': use a close neutral, closed-mouth view')
                 observed = (points[list(MEDIAPIPE_68)] - [sw / 2, sh / 2]) * [1, -1] / max(sw, sh)
                 views.append(dict(name=entry['name'], target=observed.tolist(), generated=entry['generated']))
+                if eye_views and not entry['generated']:
+                    eye_views.append((np.asarray(photo), points))
                 if request.get('precision') and request.get('scalp_outline'):
                     views[-1]['scalp']=scalp_observation(np.asarray(photo),points)
                 review_views.append(dict(slot=entry.get('slot'), name=entry['name'],
@@ -97,6 +100,12 @@ def run(request, folder):
                   reference='reference.png', status='complete',
                   before_rms_pixels=result['before_rms'] * max(width, height),
                   after_rms_pixels=result['after_rms'] * max(width, height))
+    if eye_views:
+        from portrait_optics import bake
+        optics = bake(folder, eye_views)
+        optics['sha256'] = hashlib.sha256((folder / optics['file']).read_bytes()).hexdigest()
+        result['portrait_optics'] = optics
+        result['seconds'] = time.perf_counter() - start
     return result
 
 

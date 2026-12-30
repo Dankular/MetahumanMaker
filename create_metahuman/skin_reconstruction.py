@@ -217,6 +217,18 @@ def _normal(obj):
     return image
 
 
+def _portrait(f, role, obj):
+    if not (f.portrait_skin and f.skin_solver_color and f.skin_solver_method in {'MATERIAL', 'GENERATIVE'}):
+        return None
+    from .skin_uv import portrait_weights
+    import hashlib
+    region = 'body' if role == 'BODY' else f.portrait_region
+    weights = portrait_weights(obj, region)
+    return dict(region=region, weights=hashlib.sha256(weights.tobytes()).hexdigest(),
+                detail=f.portrait_detail, melanin=f.portrait_melanin,
+                haemoglobin=f.portrait_haemoglobin, strain=f.portrait_strain, seed=f.portrait_seed)
+
+
 def _stamp(context, with_normal=False, *, legacy=False, cache=None,legacy_color_scope=False,bloodflow=(),legacy_resolution=False):
     role, obj, color, reference = _images(context)
     cache = {} if cache is None else cache
@@ -226,6 +238,9 @@ def _stamp(context, with_normal=False, *, legacy=False, cache=None,legacy_color_
     state={'role':role, 'geometry':_geometry(context,cache),
         'uv':skin_projection.uv_layout_signature(obj),
         'images':[map_provenance.image_digest(i, cache) if i else None for i in (color, reference, mask)]}
+    portrait = _portrait(f, role, obj)
+    if portrait:
+        state['portrait_skin'] = portrait
     if not legacy_resolution:state['output_resolution']=f.skin_solver_output
     if f.skin_solver_color and f.skin_solver_material_strength:
         root=Path(bpy.path.abspath(context.scene.cm_settings.project_dir)).resolve()
@@ -350,6 +365,9 @@ def start(context,*,refresh=False,defer=False,surface_reference=None):
     if local_fill and not f.skin_solver_mask:raise ValueError('Paint or select an explicit color completion mask first')
     balance=bool(f.skin_solver_surface_balance and (generative or current_material))
     material_strength=f.skin_solver_material_strength if f.skin_solver_color else 0
+    portrait = _portrait(f, role, obj)
+    if portrait and not (balance and material_strength and f.skin_solver_relief and f.skin_solver_mask):
+        raise ValueError('Portrait skin requires a mask, Surface Detail, Derive Skin Material and Move Shading into Surface Maps')
     if current_material and not (material_strength or f.skin_solver_relief):
         raise ValueError('Set Surface Detail or Derive Skin Material before building the current albedo material')
     if balance and (not f.skin_solver_relief or not material_strength):
@@ -422,6 +440,8 @@ def start(context,*,refresh=False,defer=False,surface_reference=None):
     # extra GiB above the original model allowance rather than understate it.
     model_budget=5*resource_budget.GIB if diffusion_sr else 0
     surface_budget=2*resource_budget.GIB if balance else 0
+    if portrait:
+        color_budget += 256*resource_budget.MIB + 4*color.size[0]*color.size[1]*output_scale**2
     worker_memory=color_budget+512*resource_budget.MIB+model_budget+surface_budget
     resource_budget.require('skin reconstruction preparation' if defer else 'skin reconstruction',3*resource_budget.GIB if defer else worker_memory)
     normal=_normal(obj) if with_normal else None
@@ -531,7 +551,7 @@ def start(context,*,refresh=False,defer=False,surface_reference=None):
         # Rasterize actual UV triangles. Empty atlas/background is never treated
         # as skin merely because its padding happens to contain a color.
         from . import skin_uv
-        uv_info=skin_uv.write(obj,folder/'valid.npz',context,
+        uv_info=skin_uv.write(obj,folder/'valid.npz',context,portrait=portrait,
             protect_anatomy=bool(role=='BODY' and generative and f.skin_solver_preserve_body_anatomy))
         inputs['valid']={'file':'valid.npz','sha256':_hash(folder/'valid.npz')}
     snapshots={}
@@ -635,6 +655,7 @@ def start(context,*,refresh=False,defer=False,surface_reference=None):
         'color_cleanup':f.skin_solver_color,'method':f.skin_solver_method,'normal_steps':normal_steps,'output_scale':output_scale}
     request['bloodflow']={'slots':bloodflow,'strength':f.bloodflow_strength}
     request['material_strength']=material_strength
+    if portrait:request['portrait_skin']=portrait
     if normal:
         request['normal_output_size']=[int(color.size[0])*output_scale,int(color.size[1])*output_scale]
     if local_fill:
@@ -1221,6 +1242,18 @@ def draw(layout,context):
         box.prop(f,'skin_solver_strength')
         if f.skin_solver_color or f.skin_solver_relief:box.prop(f,'skin_solver_mask')
         if f.skin_solver_color and f.skin_solver_method=='REFERENCE':box.prop(f,'skin_solver_floor')
+        if f.skin_solver_color and f.skin_solver_method in {'MATERIAL', 'GENERATIVE'}:
+            box.prop(f, 'portrait_skin')
+            if f.portrait_skin:
+                group = box.column(align=True)
+                if role != 'BODY':
+                    group.prop(f, 'portrait_region')
+                group.prop(f, 'portrait_detail', slider=True)
+                group.prop(f, 'portrait_seed')
+                group.prop(f, 'portrait_melanin', slider=True)
+                group.prop(f, 'portrait_haemoglobin', slider=True)
+                group.prop(f, 'portrait_strain')
+                group.label(text='Tint estimates are relative to the current albedo.')
         box.prop(f,'skin_solver_surface_repair')
         if f.skin_solver_surface_repair:box.prop(f,'skin_solver_surface_mask')
         box.prop(f,'skin_solver_relief',text='Surface Detail' if f.skin_solver_method in {'GENERATIVE','MATERIAL'} and f.skin_solver_surface_balance else 'Inferred Relief')

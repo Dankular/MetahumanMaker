@@ -37,6 +37,13 @@
 !/tests/
 /tests/*
 !/tests/release_source.py
+!/tests/portrait.py
+!/tests/portrait_anatomy.py
+!/tests/portrait_fields_validation.py
+!/tests/portrait_fit_regression.py
+!/tests/portrait_optics_validation.py
+!/tests/portrait_runtime.py
+!/tests/blender_portrait.py
 !/tests/native_assembly_memory.py
 !/tests/photo_multiview.py
 !/tests/photo_eyes.py
@@ -48,6 +55,9 @@
 !/docs/
 /docs/*
 !/docs/quickstart.md
+!/docs/likeness-queue.md
+!/docs/portrait-workflow.md
+!/docs/portrait-review.md
 !/docs/release-notes.md
 !/docs/installation.md
 !/docs/workflows.md

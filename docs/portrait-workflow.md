@@ -1,0 +1,54 @@
+# Fitting a portrait
+
+Use this fork's source for the portrait tools. The upstream release predates these changes. Build the Alembic helper with `python tools/build_groom_alembic.py --engine <Unreal-root>` using the Visual Studio C++ tools. Build the add-on with `python tools/build.py --addon-only` and install the ZIP from `dist` in Blender. For a live Unreal preview, use the matching editor bridge in the [installation guide](installation.md).
+
+## Blender and Unreal
+
+1. Set one real primary photo. Add separate support views in Photo Fit. Keep **Fit Iris & Tear Film** enabled. When both eyes have usable observations the worker creates a layered eye atlas with independent left and right donors. Adjust **Iris Relief** in the eye controls. Generated views cannot provide iris observations.
+2. In Skin Reconstruction, choose the material or generative method, enable colour reconstruction and turn on **Regional Portrait Skin**. Review the region assignment and protect already authored paint. **Filter by Current Deformation** compares the current evaluated mesh with the rest mesh. Keep vertex correspondence. A bake represents that pose. Use another sample to test the return to neutral.
+3. Start a live facial review of an assembled character. Enable skin tuning and **Preview Skin & Eyes** to change the current dynamic materials. Check the readback on both eyes and restore the preview before saving permanent skin tuning.
+4. Use **Render Fitted Person** for the visible clothed actor. The camera fits the current skeleton. The captured image is independent of the upstream character assets.
+
+A local host with calibrated DNA, native groom archives, cosmetic masks and simulation caches can use the same workers for the full portrait stage. A base Blender installation has no access to another project's private fitting records. A missing measurement remains open.
+
+## Calling the fitted stage
+
+Pass zero-argument functions for your own data sources. The host owns the editor transaction. The workers read geometry in centimetres and report import error in millimetres. Portrait image residuals use the camera's pixel grid.
+
+```python
+from create_metahuman import portrait_pipeline
+
+fit = portrait_pipeline.prepare(
+    plan, native_readback, maps=bake_materials,
+    correctives=project_controls, runtime=check_rig,
+)
+capture = render_verified_preview(fit)
+fit["render"] = portrait_pipeline.verify_capture(fit, capture)
+```
+
+- `plan` names the parent and candidate DNA by SHA-256. `native_readback` ties the native mesh, source, LOD count and layout digest to that plan. The stage rejects an unchanged head, a different mesh or a moved collar.
+- `maps` returns the field directory, version, manifest digest, DNA and field records. `portrait_fields.bake` and `portrait_optics.bake` produce the atlas data. Hash each export and keep its UV layout with the receipt. The host must check the layout against both DNA files before rebinding.
+- `correctives` returns separate camera observations and the result of `portrait_fit.refine` on this native mesh. Candidate controls require a new capture before selection. `portrait_fit_surface.check_views` keeps repeated captures, individual stations, sides, exposures and hidden regions distinct.
+- `runtime` returns the results of `portrait_runtime.evaluate` and `portrait_anatomy.evaluate` for the unchanged body rig. Each method expects only the sections the project can substantiate. See the [runtime fixtures](../tests/portrait_runtime.py) and [anatomy fixtures](../tests/portrait_anatomy.py) for complete input examples.
+- Use `unreal_portrait.mount_fields` on the preview's material stack, `portrait_makeup.install` for region masks and `unreal_portrait.bind_groom` for rest-mesh transfer. Read back the live materials, frame hash and binding targets after drawing. Restore the original maps and components before unloading the preview. [Integration tests](../tests/portrait.py) cover mismatched fields, changed meshes and dropped eye maps.
+
+## What runs for each queue item
+
+| Items | Implementation | Evidence to inspect |
+| --- | --- | --- |
+| L01–L03 | `portrait_fit` and `portrait_fit_surface.profile_offsets` solve bounded facial controls and test mesh strain, protected stations and neck registration. | Separate projection residuals, support limits, collar movement and held brow controls |
+| L04–L07 | `portrait_fields` builds an occlusion horizon, bent normals, curvature, shell thickness, directional roughness and separate areas for lip creases and moisture. | Surface coverage, shell validity, wet line and scattering calibration |
+| L08 | `portrait_runtime` pairs resident and virtual texture traces at the same camera settings. | Mip transitions, page misses, seam and interior errors, GPU time and memory |
+| L09–L12 | `portrait_optics` prepares iris relief, independent cornea and iris normals, wet surfaces, vessels and inner corners. `portrait_optics_nodes` previews supported layers. | Donor coverage per eye and exposed shader inputs |
+| L13–L15 | `portrait_fields_strain` compares directional detail with measured changes. `portrait_runtime_surfaces` tests a decoder on held-out clips. `portrait_optics` corrects refraction and reprojects real samples. | Region errors, held-out timings, arc, pupil, gaze and catchlight residuals |
+| L16–L17 | `portrait_fit_surface` proposes guide, iris, light and pigment changes while `portrait_fit` checks the other views. | Per-view evidence, repeat noise, pose restrictions and protected regions |
+| L18–L21 | `portrait_anatomy` evaluates motion. `portrait_runtime` checks clean transfer, independent body camera fits, scale and clothing evidence. | Motion contacts, hardware measurements and reconstruction history |
+| L22–L25 | `portrait_fit_surface` tests alar illumination, paired lip contact, strand colour falloff and pitch and bridge controls. | Independent shoulder view, seal, root and tip controls, repeated window tests |
+| L26–L28 | `portrait_anatomy_ue` stages Chaos Flesh in a commandlet. `portrait_anatomy` checks continuous contacts, cage histories and paired deformation training data. | Named colliding regions, inversion and overlap checks, timing and eligibility by clip |
+| L29–L30 | `portrait_runtime_surfaces` extends vellus coverage and subdivides geometry with skin weights. `unreal_portrait` transfers native groom roots. | Counts, binding target, silhouette errors, continuity and LOD evidence |
+
+## Interpreting the report
+
+A prepared field may be absent from an Unreal material. The capture records `mounted` and `prepared_only` separately. Scattering controls require a supported material, and an open surface cannot provide calibrated tissue thickness. An offline decoder, simulated test cage or training experiment cannot establish the cost or stability of a live rig. The production deformation path stays unchanged until validated with paired native captures.
+
+Run `python tests/portrait.py` and the other `tests/portrait_*.py` files in a Python environment with NumPy, SciPy and Pillow. Mesh proximity and continuous collision tests use optional libigl and ipctk. Run `tests/blender_portrait.py` inside Blender for the live node and mesh checks. Follow the [queue](likeness-queue.md) and [review guide](portrait-review.md) before calling a likeness change complete.

@@ -24,8 +24,14 @@ vs = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-requi
 if not vs:
     raise RuntimeError('Install the Visual Studio C++ build tools')
 vcvars = Path(vs) / 'VC/Auxiliary/Build/vcvars64.bat'
+# vcvars64 prepends its own tools. Avoid overflowing cmd.exe's command
+# length limit when the user's PATH already contains multiple SDKs.
+clean_env = os.environ.copy()
+system = Path(os.environ['SYSTEMROOT'])
+clean_env['PATH'] = os.pathsep.join(map(str, (system / 'System32', system, system / 'System32/wbem',
+                                             system / 'System32/WindowsPowerShell/v1.0')))
 environment_text = subprocess.check_output(
-    'cmd.exe /d /s /c ""' + str(vcvars) + '" >nul && set"', text=True)
+    'cmd.exe /d /s /c ""' + str(vcvars) + '" >nul && set"', text=True, env=clean_env)
 environment = {key.upper(): value for key, value in os.environ.items()}
 for line in environment_text.splitlines():
     key, separator, value = line.partition('=')

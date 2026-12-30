@@ -1,0 +1,145 @@
+"""Numerical and worker-facing portrait field tests. No renderer is required."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'create_metahuman'))
+import portrait_fields as fields
+import portrait_fields_strain as strain
+import portrait_skin as skin
+
+
+class Surface(unittest.TestCase):
+    def test_isolated_direct_and_indirect(self):
+        h = np.zeros((32,48),np.float32)
+        h[10:20,16] = .8
+        mask = np.ones_like(h)
+        bent, ao, horizon = fields.visibility(h,mask)
+        self.assertLess(float(bent[15,15,0]),0.)
+        self.assertLess(float(ao[15,15]),1.)
+        key = fields.direct_visibility(horizon,[1.,0.,.2])
+        opposite = fields.direct_visibility(horizon,[-1.,0.,.2])
+        self.assertEqual(key[15,15],0.)
+        self.assertEqual(opposite[15,15],1.)
+        self.assertGreater(opposite[15,15],ao[15,15])
+        mask[:,16] = 0.
+        h[:,0] = 1.
+        _,ao,_ = fields.visibility(h,mask)
+        self.assertEqual(float(ao[15,15]),1.)
+        self.assertEqual(float(ao[15,-1]),1.)
+        np.testing.assert_allclose(np.linalg.norm(bent,axis=2),1.,atol=2e-6)
+
+    def test_open_shell_has_no_calibrated_thickness(self):
+        points = np.array([[-1,-1,0],[1,-1,0],[1,1,0],[-1,1,0],[0,0,0]],float)
+        tri = np.array([[i,(i+1)%4,4] for i in range(4)])
+        shape, method = fields.shape_vertices(points,tri)
+        self.assertFalse(shape.any())
+        if method=='unavailable':
+            self.skipTest('Optional libigl ray module unavailable')
+        lower = points.copy()
+        lower[:,2] = -.12
+        full = np.vstack((points,lower))
+        shape,_ = fields.shape_vertices(full,np.vstack((tri,tri[:,::-1]+5)))
+        np.testing.assert_allclose(shape[[4,9],1],.12,rtol=1e-5)
+        self.assertTrue((shape[[4,9],2] >= .6).all())
+
+    def test_transport_uses_held_out_linear_samples_and_preserves_sides(self):
+        y,x = np.indices((64,64))
+        k, d = (x-32)/100., y/20.+.2
+        shape = np.stack((k,d,np.ones_like(d)),-1)
+        support = {'left':x < 32,'right':x >= 32}
+        intensity = .3+.15*d
+        control = dict(uniform=intensity,repeat=intensity,heldout=(x+2*y)%5==0)
+        observed = intensity*(1.+.11*k-.025*d)
+        probes = dict(front=dict(control,test=observed), back=dict(control,test=intensity))
+        report = fields.transport(shape,support,probes)
+        for side in support:
+            row = report[side]['front']
+            self.assertEqual(row['status'],'resolved')
+            self.assertAlmostEqual(row['curvature'],.11)
+            self.assertAlmostEqual(row['shell'],-.025)
+            self.assertEqual(report[side]['back']['status'],'hold')
+        observed[control['heldout'] & support['left']] = intensity[control['heldout'] & support['left']]
+        changed = fields.transport(shape,support,probes)
+        self.assertEqual(changed['left']['front']['status'],'hold')
+        self.assertEqual(changed['right']['front'],report['right']['front'])
+
+    def test_directional_lip_grooves_and_release(self):
+        y,x = np.indices((64,64))
+        fine = .05*np.sin(.9*x)
+        masks = (np.hypot((x-32)/25.,(y-32)/9.) < 1.).astype(np.float32)
+        data = fields.lip_layers(masks,fine)
+        self.assertGreater(data['lip_wet'].max(),.8)
+        self.assertGreater(data['lip_outer'].max(),.8)
+        self.assertFalse((data['lip_wet']*data['lip_outer']).any())
+        tensor = np.zeros(x.shape+(3,),np.float32)
+        axis = fields.direction(fine,tensor,masks)
+        self.assertGreater(abs(axis[30,30,1]),.98)
+        parallel = fields.directional_lobe(axis,[0.,.5,1.])
+        across = fields.directional_lobe(axis,[.5,0.,1.])
+        self.assertGreater(abs(parallel[30,30]-across[30,30]),.01)
+        tensor[...,0] = .17
+        self.assertGreater(fields.direction(fine,tensor,masks)[3,3,2],.2)
+        self.assertEqual(axis[3,3,2],0.)
+
+    def test_mirrored_shear_and_registered_detail(self):
+        y,x = np.indices((80,80))
+        texture = np.random.default_rng(122).standard_normal(x.shape).astype('f')*.015
+        roots = .002*np.sin(1.5*y)*np.sin(x*1.6)
+        tensor = np.zeros(x.shape+(3,),np.float32)
+        tensor[...,0],tensor[...,1] = .11,-.11
+        support = skin.support(np.ones(x.shape,np.int32))
+        mask = {'cheek':support}
+        delta = skin.directional(texture,tensor,support)
+        maps,scores = strain.assess(texture,texture+delta,roots,tensor,support,mask)
+        for sign in ('compression','stretch'):
+            self.assertEqual(scores['combined']['cheek'][sign]['status'],'expected')
+        np.testing.assert_allclose(maps['strain_combined'],maps['strain_pores']+maps['strain_roots'],atol=1e-7)
+        np.testing.assert_allclose(delta[:,::-1],skin.directional(texture[:,::-1],tensor,support),atol=1e-7)
+        # Simulated independent perturbation plus a deliberately slipping second view.
+        random = np.random.default_rng(873)
+        measured = maps['strain_combined']+random.normal(0.,1e-6,maps['strain_combined'].shape)
+        def record(change):
+            return dict(combined=dict(change=change,repeat=change+1e-7,release=change*0))
+        _, report = strain.assess(texture,texture+delta,roots,tensor,support,mask,
+                                dict(first=record(measured),second=record(np.roll(measured,1,axis=1))))
+        row = report['combined']['cheek']['stretch']['measured']
+        self.assertEqual(row['first']['status'],'registered')
+        self.assertEqual(row['second']['status'],'hold')
+        released = skin.directional(texture,tensor*0,support)
+        self.assertFalse(released.any())
+
+    def test_protected_worker_bake(self):
+        points = np.array([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],np.float32)
+        tri = np.array([[0,1,2],[0,2,3]])
+        weights = np.zeros((4,len(skin.REGIONS)),np.float32)
+        weights[:,skin.REGIONS.index('cheek')] = 1.
+        geometry = (points,tri,points[tri,:2],weights,points)
+        controls = dict(seed=1,strain=True,detail=.8,melanin=0.,haemoglobin=0.)
+        shape = (96,144)
+        mask = np.ones(shape,np.float32)
+        protect = mask*0
+        protect[:,:40] = 1.
+        height = np.zeros_like(mask)
+        with tempfile.TemporaryDirectory() as d:
+            maps,report = skin.bake(np.ones(shape+(3,),np.float32),height,geometry,controls,
+                                    mask,mask,protect,directory=Path(d))
+            json.dumps(report,allow_nan=False)
+            with np.load(Path(d)/report['fields']['file'],allow_pickle=False) as data:
+                self.assertEqual(data['horizon'].shape,shape+(8,))
+                self.assertFalse(data['support'][:,:40].any())
+                self.assertFalse(data['strain_roots'].any())
+                self.assertTrue(np.isfinite(data['tangent']).all())
+            self.assertFalse(height[:,:40].any())
+            self.assertTrue(height[:,50:].any())
+            roughness = mask*.54
+            skin.finish_maps(roughness,mask*.5,maps)
+            np.testing.assert_allclose(roughness[:,:40],.54)
+
+
+if __name__=='__main__':
+    unittest.main()

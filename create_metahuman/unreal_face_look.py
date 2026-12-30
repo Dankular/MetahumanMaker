@@ -41,11 +41,44 @@ def objects(unreal):
     return unreal._cm_face_look_objects
 
 
+def _portrait():
+    return runpy.run_path(str(Path(__file__).with_name('unreal_portrait.py')))
+
+
+def _private(unreal, actor, original, values):
+    parent = original
+    while isinstance(parent, unreal.MaterialInstanceDynamic):
+        parent = parent.get_editor_property('parent')
+    material = unreal.MaterialLibrary.create_dynamic_material_instance(actor.get_world(), parent)
+    if not material:
+        raise RuntimeError('Could not create a private material preview')
+    for key, value in values['scalars'].items():
+        material.set_scalar_parameter_value(key, value)
+    for key, value in values['vectors'].items():
+        material.set_vector_parameter_value(key, unreal.LinearColor(*value))
+    for key, path in values['textures'].items():
+        if path:
+            texture = unreal.find_object(None, path) or unreal.load_asset(path)
+            if not texture:
+                raise ValueError('Missing source texture for ' + key)
+            material.set_texture_parameter_value(key, texture)
+    return material
+
+
+def _check_eyes(unreal, actor, state):
+    face = face_component(unreal, actor)
+    held = objects(unreal)[state['origin']]
+    for index, (_, preview, expected) in held.get('eyes', {}).items():
+        if face.get_material(index) != preview or stable(uniforms(unreal, preview)) != expected:
+            raise ValueError('Eye material changed outside this review. Retain the artist edits before restoring.')
+
+
 def guard(unreal,actor,state):
     look=state.get('look')
     if not look:return
     actual=info(unreal,actor)
     if state['origin'] not in objects(unreal) or not actual or actual['material']!=look['preview_material'] or stable(actual['uniforms'])!=look['expected_uniforms']:raise ValueError('Skin material changed outside this review; retain the later artist edits before restoring or saving')
+    _check_eyes(unreal, actor, state)
 
 
 def checkpoint(unreal,actor,state):
@@ -76,30 +109,64 @@ def rollback(unreal,actor,state,snapshot):
 
 def restore(unreal,actor,state):
     if not state.get('look'):return
-    guard(unreal,actor,state);look=state['look'];held=objects(unreal)[state['origin']];face=face_component(unreal,actor);face.set_material(look['index'],held['before_override']);values=list(face.get_editor_property('override_materials'))
+    guard(unreal, actor, state)
+    look = state['look']
+    held = objects(unreal)[state['origin']]
+    face = face_component(unreal, actor)
+    face.set_material(look['index'], held['before_override'])
+    for index, (previous, _, _) in held.get('eyes', {}).items():
+        face.set_material(index, previous)
+    values = list(face.get_editor_property('override_materials'))
     while len(values)>look['before_array_length'] and values[-1] is None:values.pop()
     assign_overrides(unreal,face,values);state['look']=None;objects(unreal).pop(state['origin'],None)
 
 
-def apply(unreal,actor,state,values):
+def _skin(unreal,actor,state,values):
     if values is None:restore(unreal,actor,state);return
     if not isinstance(values,dict) or set(values)-{'normal','micro'} or 'normal' not in values or any(type(v) not in (int,float) or not math.isfinite(v) or not 0<=v<=(2 if k=='normal' else 4) for k,v in values.items()):raise ValueError('Choose surface detail from 0 to 2 and micro skin from 0 to 4')
     current=info(unreal,actor)
     if not current or ('micro' in values and current['micro'] is None):raise ValueError('This head shader does not expose the requested native skin controls')
     if not state.get('look'):
-        face=face_component(unreal,actor);original=face.get_material(current['index']);parent=original
-        while isinstance(parent,unreal.MaterialInstanceDynamic):parent=parent.get_editor_property('parent')
-        material=unreal.MaterialLibrary.create_dynamic_material_instance(actor.get_world(),parent)
-        if not material:raise RuntimeError('Could not create a private skin preview')
-        for key,value in current['uniforms']['scalars'].items():material.set_scalar_parameter_value(key,value)
-        for key,value in current['uniforms']['vectors'].items():material.set_vector_parameter_value(key,unreal.LinearColor(*value))
-        for key,value in current['uniforms']['textures'].items():
-            if value:material.set_texture_parameter_value(key,unreal.load_asset(value) or unreal.find_object(None,value))
+        face = face_component(unreal, actor)
+        original = face.get_material(current['index'])
+        material = _private(unreal, actor, original, current['uniforms'])
         before=list(face.get_editor_property('override_materials'));objects(unreal)[state['origin']]=dict(before_material=original,before_override=before[current['index']] if current['index']<len(before) else None,preview=material)
         state['look']=dict(index=current['index'],before_array_length=len(before),before_uniforms=stable(current['uniforms']),preview_material=material.get_path_name());face.set_material(current['index'],material)
     material=objects(unreal)[state['origin']]['preview'];material.set_scalar_parameter_value(NORMAL,float(values['normal']))
     if 'micro' in values:material.set_scalar_parameter_value(MICRO,float(values['micro']))
     state['look']['expected_uniforms']=stable(uniforms(unreal,material));state['look']['values']=dict(values)
+
+
+def apply(unreal, actor, state, values):
+    # The dispatcher's checkpoint covers the whole operation, including the
+    # native playback update that follows it. Keep prior previews untouched.
+    if values is not None and not isinstance(values, dict):
+        raise ValueError('Invalid native look settings')
+    controls = values.get('portrait') if values else None
+    if controls is not None:
+        _portrait()['validate'](controls)
+    if (state.get('look') or {}).get('portrait') or controls:
+        restore(unreal, actor, state)
+    _skin(unreal, actor, state, None if values is None else {k:v for k,v in values.items() if k != 'portrait'})
+    if not controls:
+        return
+    face = face_component(unreal, actor)
+    held = objects(unreal)[state['origin']]
+    api = _portrait()
+    eyes = {}
+    overrides = list(face.get_editor_property('override_materials'))
+    for role, index in api['slots'](face, controls).items():
+        if role == 'head':
+            continue
+        source = face.get_material(index)
+        mat = _private(unreal, actor, source, uniforms(unreal, source))
+        previous = overrides[index] if index < len(overrides) else None
+        face.set_material(index, mat)
+        eyes[index] = (previous, mat)
+    receipt = api['apply'](unreal, face, controls, {})
+    held['eyes'] = {i: (old, mat, stable(uniforms(unreal, mat))) for i,(old,mat) in eyes.items()}
+    state['look'].update(portrait=controls, readback=receipt,
+                         expected_uniforms=stable(uniforms(unreal, held['preview'])))
 
 
 def blueprint(unreal,actor):
@@ -112,6 +179,8 @@ def blueprint(unreal,actor):
 def saved_preflight(unreal,actor,state):
     guard(unreal,actor,state)
     if not state.get('look'):raise ValueError('Preview a skin adjustment before saving')
+    if state['look'].get('portrait'):
+        raise ValueError('Disable the temporary portrait controls before saving normal tuning')
     bp=blueprint(unreal,actor);helper=runpy.run_path(str(Path(__file__).with_name('unreal_skin_normal_response.py')));face,index=helper['_face'](unreal,bp);material=face.get_material(index)
     if not isinstance(material,unreal.MaterialInstanceConstant) or stable(uniforms(unreal,material))!=state['look']['before_uniforms']:raise ValueError('The actor has separate skin edits; save those to its blueprint before saving this tuning')
     if bp.get_path_name().split('.')[0] in {p.get_path_name() for p in unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages()}:raise ValueError('Save the character blueprint edits before saving skin tuning')

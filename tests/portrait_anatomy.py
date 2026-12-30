@@ -1,0 +1,167 @@
+"""Portable motion and simulation regression tests. No licensed data or UI."""
+from pathlib import Path
+import importlib.util
+import json
+import sys
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'create_metahuman'))
+import portrait_anatomy as anatomy
+import portrait_anatomy_ue as stage
+
+DNA = 'd' * 64
+POINTS = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]])
+TRIANGLES = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+IGL = importlib.util.find_spec('igl') is not None
+
+
+def run(section, **kwargs):
+    report = anatomy.evaluate({'dna': DNA, section: dict(dna=DNA, **kwargs)})
+    json.dumps(report, allow_nan=False)
+    return report[section]
+
+
+@unittest.skipUnless(IGL, 'Install libigl in the geometry worker')
+class Geometry(unittest.TestCase):
+    def test_interior_tet_particles_do_not_create_boundary_holes(self):
+        self.assertTrue(anatomy._closed(TRIANGLES * 2))
+        self.assertFalse(anatomy._closed((TRIANGLES * 2)[:-1]))
+
+    def pair(self, samples, relation='separate', continuous=False):
+        first = dict(vertices=samples, faces=TRIANGLES)
+        second = dict(vertices=[POINTS] * len(samples), faces=TRIANGLES)
+        item = dict(first='inner', second='outer', relation=relation, margin_mm=.01)
+        return run('contacts', meshes={'inner': first, 'outer': second}, pairs=[item],
+                   continuous=continuous)['pairs'][0]
+
+    def test_exact_crossing_and_full_containment_are_distinct(self):
+        inside = .1 * POINTS + .2
+        check = self.pair([POINTS + 2., POINTS + .1, inside])
+        clear, hit, hidden = check['samples']
+        self.assertEqual(clear['triangle_pairs'], 0)
+        self.assertFalse(clear['holds'])
+        self.assertGreater(hit['triangle_pairs'], 0)
+        self.assertEqual(hidden['triangle_pairs'], 0)
+        self.assertEqual(hidden['first_inside_second'], 4)
+        self.assertIn('embedded surface', hidden['holds'])
+        self.assertFalse(check['margin_verified'])
+        self.assertFalse(self.pair([inside], 'inside')['samples'][0]['holds'])
+
+    def test_bad_topology_or_nonfinite_motion_rejected(self):
+        with self.assertRaises(ValueError):
+            self.pair([POINTS * np.nan])
+        with self.assertRaises(ValueError):
+            self.pair([POINTS * 0.])
+
+    @unittest.skipUnless(importlib.util.find_spec('ipctk'), 'Optional IPC Toolkit')
+    def test_swept_contact_with_clear_endpoints(self):
+        frames = [POINTS + [2., .1, .1], POINTS + [-2., .1, .1]]
+        proof = self.pair(frames, continuous=True)
+        self.assertTrue(all(not frame['holds'] for frame in proof['samples']))
+        self.assertTrue(proof['ccd']['uncertified'])
+        self.assertFalse(proof['margin_verified'])
+
+    def test_pins_mass_convergence_and_local_inversion(self):
+        poses = np.stack((POINTS, POINTS + .1))
+        cage = dict(rest=POINTS, particles=poses, tetrahedra=[[0, 1, 2, 3]],
+                    anchors=[0], pin_positions=poses[:, :1], density_kg_cm3=.001,
+                    particle_mass_kg=np.full(4, .001 / 6.), refined_particles=poses.copy())
+        cage['refined_particles'][1, 2, 2] += .011
+        result = run('simulation', cages={'region': cage})['cages']['region']
+        self.assertAlmostEqual(result['mass_kg'], .001 / 6.)
+        self.assertAlmostEqual(result['maximum_relative_mass_error'], 3.)
+        self.assertEqual(result['over_point_one_mm'], [1])
+        self.assertEqual(result['inversions_by_frame'], [0, 0])
+        poses[1, 3, 2] = -.1
+        self.assertEqual(run('simulation', cages={'region': cage})['cages']['region']['inversions_by_frame'], [0, 1])
+
+
+class Deformation(unittest.TestCase):
+    def clips(self):
+        def clip(values):
+            x = np.asarray(values, dtype=float)[:, None]
+            target = 2. * x[:, :, None] * np.ones((1, 2, 3))
+            return dict(features=x, corrections_mm=target)
+        clips = dict(bend=clip([0., .5, 1.]), return_motion=clip([.75, .3]))
+        clips['return_motion']['lod_offsets_mm'] = {'coarse': np.full((2, 2, 3), .3)}
+        return dict(clips=clips, train=['bend'], holdout=['return_motion'],
+                    origin='synthetic', regions={'left': [0], 'right': [1]})
+
+    def test_holdout_cost_regions_and_transition(self):
+        record = run('deformer', **self.clips())
+        self.assertEqual(record['training_frames'], 3)
+        self.assertGreater(record['model_bytes'], 0)
+        row = record['held_out']['return_motion']
+        self.assertEqual(row['cpu_ms']['count'], 2)
+        for side in ('left', 'right'):
+            self.assertLess(max(row['regions'][side]['peak_mm']), .001)
+        self.assertAlmostEqual(row['lod']['coarse']['transition_mm'][0], .3 * np.sqrt(3.))
+        self.assertFalse(record['native_ml_deformer'])
+
+    def test_blocked_native_labels_and_leakage(self):
+        job = self.clips()
+        job['origin'] = 'validated_cache'
+        with self.assertRaisesRegex(ValueError, 'Cache'):
+            run('deformer', **job)
+        job = self.clips()
+        job['train'].append('return_motion')
+        with self.assertRaisesRegex(ValueError, 'disjoint'):
+            run('deformer', **job)
+
+    def test_mixed_dna(self):
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            anatomy.evaluate(dict(dna=DNA, contacts=dict(dna='0' * 64)))
+
+    def test_incomplete_receipts(self):
+        item = dict(job=dict(sha256=DNA, targets={'test': 'tet'}, frames=5), layers={'test': dict(frames=4)})
+        with self.assertRaisesRegex(ValueError, 'Partial'):
+            run('simulation', smoke=item)
+
+
+class NativeGraph(unittest.TestCase):
+    def job(self):
+        return dict(dna=DNA, run='e' * 32, layers=[
+            dict(name='upper', mesh='/Game/Input/Soft', mesh_hash='a' * 64, kind='muscle',
+                 bone='/Game/Input/Rigid', bone_hash='b' * 64, density_kg_cm3=.001, anchors={'joint': 2.})])
+
+    def test_no_fat_activation_or_guessing_pin_location(self):
+        job = self.job()
+        stage._validate(job)
+        job['layers'][0]['kind'] = 'fat'
+        with self.assertRaises(ValueError):
+            stage._validate(job)
+        job = self.job()
+        job['layers'][0]['anchors'] = {}
+        with self.assertRaises(ValueError):
+            stage._validate(job)
+
+    def test_private_project_package_boundaries(self):
+        job = self.job()
+        job['layers'][0]['mesh'] = '/Game/../Elsewhere'
+        with self.assertRaises(ValueError):
+            stage._validate(job)
+        job = self.job()
+        job['layers'].append(job['layers'][0])
+        with self.assertRaises(ValueError):
+            stage._validate(job)
+
+    def test_tet_graph_connects_native_pins_to_terminal(self):
+        from unittest.mock import MagicMock
+        u = MagicMock()
+        editor = u.DataflowEditorBlueprintLibrary
+        editor.add_dataflow_node.side_effect = lambda graph, kind, name, position: name
+        stage._tet(u, 'graph', MagicMock(), self.job()['layers'][0])
+        editor.connect_dataflow_nodes.assert_any_call(
+            'graph', 'Bone_joint', 'BoneIndexOut', 'Pin_joint', 'BoneIndexIn')
+        editor.connect_dataflow_nodes.assert_any_call(
+            'graph', 'BoundSurface', 'Collection', 'FleshAssetTerminal', 'Collection')
+        with patch.object(editor, 'connect_dataflow_nodes', return_value=False):
+            with self.assertRaisesRegex(ValueError, 'connection'):
+                stage._tet(u, 'graph', MagicMock(), self.job()['layers'][0])
+
+
+if __name__ == '__main__':
+    unittest.main()

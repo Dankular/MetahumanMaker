@@ -93,9 +93,32 @@ def queue_look(self,context):
     if self.look_enabled:queue_apply(self,context)
 
 
+# UI bounds are intentionally narrower than the low-level material API.
+PORTRAIT_CONTROLS = {
+    'scatter': ('Skin Scattering', 1., 0., 2.),
+    'specular': ('Skin Specular', 1., 0., 2.),
+    'rough': ('Skin Roughness', 1., .25, 2.),
+    'lip': ('Lip Specular', 1., 0., 2.),
+    'wet': ('Corneal Highlights', 1., 0., 3.),
+    'depth': ('Iris Refraction Depth', 1., 0., 2.),
+    'iris': ('Iris Scale', 1., .75, 1.25),
+    'pupil': ('Pupil Dilation', 1., .25, 2.),
+    'softness': ('Limbal Softness', 1., .25, 2.),
+    'ring': ('Limbal Tint', 1., .25, 1.5),
+    'sclera': ('Sclera Tint', 1., .5, 1.5),
+    'wrap': ('Sclera Transmission', 1., .25, 2.),
+    'veins': ('Vein Opacity', .13, 0., 1.),
+    'caustics': ('Caustics', 1., 0., 2.),
+    'shadow': ('Lid & Corner Shadow', 1., 0., 2.),
+    'tear': ('Tear Line', 1., 0., 2.),
+}
+
+
 def look_values(settings):
     if not settings.look_enabled:return None
     values=dict(normal=settings.look_normal)
+    if settings.look_portrait:
+        values['portrait'] = {key:getattr(settings, 'portrait_' + key) for key in PORTRAIT_CONTROLS}
     if (result(settings).get('look_values') or {}).get('micro') is not None:values['micro']=settings.look_micro
     return values
 
@@ -167,7 +190,7 @@ def start(scene,action):
     global _JOB,_DIRTY
     from . import groom_jobs,unreal_jobs,skin_native_jobs
     if running() or groom_jobs.running() or unreal_jobs.running() or skin_native_jobs.running():raise ValueError('Wait for the current Unreal operation before changing facial review')
-    if action=='CAPTURE_VIEW' and _DIRTY:raise ValueError('Wait for the queued facial controls before capturing their shaded view')
+    if action in {'CAPTURE_VIEW','RENDER_PERSON'} and _DIRTY:raise ValueError('Wait for the queued facial controls before capturing their shaded view')
     s=scene.cm_settings;g=scene.cm_face_review;engine=bpy.path.abspath(s.unreal_engine_dir)
     if not (Path(engine)/'Engine/Plugins/Experimental/PythonScriptPlugin/Content/Python/remote_execution.py').is_file():raise ValueError('Choose the Unreal installation containing Engine/')
     if g.receipt:
@@ -220,12 +243,12 @@ def start(scene,action):
     if action=='SAVE_LOOK':
         if not g.look_enabled:raise ValueError('Enable skin preview before saving tuning')
         request['look']=look_values(g);_DIRTY=None
-    if action not in {'START','APPLY','RESTORE','SAVE_LOOK','UNDO_LOOK','CAPTURE_VIEW','CAPTURE_LIDS','PREPARE_LIDS','PREPARE_SCULPT','PREPARE_BANK','PREPARE_INTERVALS','PREPARE_NEUTRAL','STAGE_LIDS','OPEN_STAGED','COMPARE_STAGED','END_COMPARISON','FRAME_COMPARISON','REVISE_BOUNDS'}:raise ValueError('Unknown facial review operation')
+    if action not in {'START','APPLY','RESTORE','SAVE_LOOK','UNDO_LOOK','RENDER_PERSON','CAPTURE_VIEW','CAPTURE_LIDS','PREPARE_LIDS','PREPARE_SCULPT','PREPARE_BANK','PREPARE_INTERVALS','PREPARE_NEUTRAL','STAGE_LIDS','OPEN_STAGED','COMPARE_STAGED','END_COMPARISON','FRAME_COMPARISON','REVISE_BOUNDS'}:raise ValueError('Unknown facial review operation')
     folder=Path(bpy.path.abspath(s.project_dir))/'FaceReview'/'.exchange'/uuid.uuid4().hex;folder.mkdir(parents=True,exist_ok=False)
     if action=='PREPARE_SCULPT':
         from .native_pose_sculpt import export
         request['sculpt_snapshot']=export(bpy.context,folder)
-    names={'unreal_face_review','unreal_face_comparison','unreal_revision_bounds','unreal_actor_preview','process_ref','unreal_face_look','unreal_skin_normal_response','unreal_skin_repair','unreal_lod_correctives','capture_storage','expression_controls','resource_budget'}
+    names={'unreal_face_review','unreal_face_comparison','unreal_revision_bounds','unreal_actor_preview','process_ref','unreal_face_look','unreal_portrait','unreal_portrait_render','unreal_skin_normal_response','unreal_skin_repair','unreal_lod_correctives','capture_storage','expression_controls','resource_budget'}
     if action in {'STAGE_LIDS','REVISE_BOUNDS'}:names.update({'unreal_lid_staging','unreal_globe_rigidity','unreal_groom','unreal_groom_representations'})
     if action in {'PREPARE_LIDS','PREPARE_SCULPT','PREPARE_BANK','PREPARE_INTERVALS','PREPARE_NEUTRAL'}:
         pending=['unreal_lid_preparation','lid_calibration_worker','lid_calibration','native_pose_sculpt_solver','native_lid_repair_bank','native_interval_fields','native_neutral_lid_fit'];seen=set()
@@ -310,6 +333,11 @@ def poll():
                 _SYNCING=True
                 try:
                     g.look_enabled=bool(report.get('look_preview'));skin=report.get('look_values') or {}
+                    controls = report.get('portrait_values') or {}
+                    g.look_portrait = bool(controls)
+                    for key, value in controls.items():
+                        if key in PORTRAIT_CONTROLS:
+                            setattr(g, 'portrait_' + key, value)
                     if skin.get('normal') is not None:g.look_normal=skin['normal']
                     if skin.get('micro') is not None:g.look_micro=skin['micro']
                 finally:_SYNCING=False
@@ -394,6 +422,11 @@ class CM_FaceReviewSettings(bpy.types.PropertyGroup):
     strength:FloatProperty(name='Strength',default=1.,min=0.,max=1.,update=queue_apply)
     controls_json:StringProperty(name='Combined Controls',default='{}',description='JSON object of native raw control names and values from 0 to 1',update=queue_apply)
     live:BoolProperty(name='Live Updates',default=True,update=queue_apply)
+    look_portrait:BoolProperty(name='Preview Skin & Eyes', default=False, update=queue_look)
+    for _name, (_label, _value, _low, _high) in PORTRAIT_CONTROLS.items():
+        __annotations__['portrait_' + _name] = FloatProperty(
+            name=_label, default=_value, min=_low, max=_high, update=queue_look)
+    del _name, _label, _value, _low, _high
     look_enabled:BoolProperty(name='Preview Skin Response',default=False,update=queue_apply)
     look_normal:FloatProperty(name='Surface Detail',default=1.,min=0.,soft_max=2.,description='Native head normal response; micro skin remains a separate control',update=queue_look)
     look_micro:FloatProperty(name='Micro Skin',default=.7,min=0.,soft_max=2.,description='Native fine skin normal response',update=queue_look)
@@ -403,7 +436,7 @@ class CM_FaceReviewSettings(bpy.types.PropertyGroup):
 class CM_OT_native_face_review(bpy.types.Operator):
     bl_idname='cm.native_face_review'
     bl_label='Review Native Facial Controls'
-    action:EnumProperty(items=[(key,key.title(),'') for key in ('START','APPLY','RESTORE','REFRESH','SAVE_LOOK','UNDO_LOOK','CAPTURE_VIEW','OPEN_VIEW','CAPTURE_LIDS','OPEN_CAPTURE','PREPARE_LIDS','CANCEL_PREPARE','OPEN_PREPARATION','STAGE_LIDS','OPEN_STAGED','COMPARE_STAGED','END_COMPARISON','FRAME_COMPARISON','EDIT_CAPTURED_POSE','FINISH_SCULPT','SCULPT_POSE','FRAME_SCULPT','DISCARD_SCULPT','PREPARE_SCULPT','PREPARE_BANK','PREPARE_INTERVALS','REVISE_BOUNDS','PREPARE_NEUTRAL')])
+    action:EnumProperty(items=[(key,key.title(),'') for key in ('START','APPLY','RESTORE','REFRESH','SAVE_LOOK','UNDO_LOOK','RENDER_PERSON','CAPTURE_VIEW','OPEN_VIEW','CAPTURE_LIDS','OPEN_CAPTURE','PREPARE_LIDS','CANCEL_PREPARE','OPEN_PREPARATION','STAGE_LIDS','OPEN_STAGED','COMPARE_STAGED','END_COMPARISON','FRAME_COMPARISON','EDIT_CAPTURED_POSE','FINISH_SCULPT','SCULPT_POSE','FRAME_SCULPT','DISCARD_SCULPT','PREPARE_SCULPT','PREPARE_BANK','PREPARE_INTERVALS','REVISE_BOUNDS','PREPARE_NEUTRAL')])
     def execute(self,context):
         try:
             if self.action=='OPEN_VIEW':
@@ -460,7 +493,12 @@ def draw(layout,context):
             skin=box.box();skin.enabled=not bool(state.get('comparison'));skin.label(text='Head Skin');skin.prop(g,'look_enabled')
             values=skin.column();values.enabled=g.look_enabled;values.prop(g,'look_normal',slider=True)
             if state['look_values'].get('micro') is not None:values.prop(g,'look_micro',slider=True)
-            row=skin.row();row.enabled=g.look_enabled and not running();row.operator('cm.native_face_review',text='Save Skin Tuning',icon='FILE_TICK').action='SAVE_LOOK'
+            values.prop(g, 'look_portrait')
+            if g.look_portrait:
+                values.label(text='Preview only. Restore exits this look.')
+                for key in PORTRAIT_CONTROLS:
+                    values.prop(g, 'portrait_' + key, slider=True)
+            row=skin.row();row.enabled=g.look_enabled and not g.look_portrait and not running();row.operator('cm.native_face_review',text='Save Skin Tuning',icon='FILE_TICK').action='SAVE_LOOK'
             skin.label(text='Saves a material copy to this character.')
         if context.scene.cm_features.advanced_ui:box.prop(g,'lod')
         capture=box.box();capture.label(text='Lid Calibration: Capture')
@@ -469,6 +507,7 @@ def draw(layout,context):
         capture.label(text='Saved LOD0 geometry samples for calibration.')
         row=box.row();row.enabled=not running() and not _DIRTY and not state.get('comparison')
         row.operator('cm.native_face_review',text='Capture Current UE View',icon='RENDER_STILL').action='CAPTURE_VIEW'
+        row.operator('cm.native_face_review',text='Render Fitted Person',icon='RENDER_STILL').action='RENDER_PERSON'
         if state.get('shaded_capture'):row.operator('cm.native_face_review',text='Open Image',icon='FILE_IMAGE').action='OPEN_VIEW'
         skin_state=(state.get('shaded_capture') or {}).get('skin_expression_state',{})
         if skin_state.get('available'):

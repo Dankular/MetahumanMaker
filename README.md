@@ -12,7 +12,7 @@ A Blender add-on from [TREE Industries](https://tree.industries/) for turning ph
 [![Unreal: 5.8](https://img.shields.io/badge/Unreal-5.8-147562)](docs/installation.md)
 [![Platform: Windows x64](https://img.shields.io/badge/platform-Windows_x64-147562)](docs/installation.md)
 
-[Get started](docs/quickstart.md) · [Install](docs/installation.md) · [Agent guide](docs/agents.md) · [Troubleshooting](docs/troubleshooting.md) · [Contribute](CONTRIBUTING.md)
+[Portrait workflow](docs/portrait-workflow.md) · [Likeness queue](docs/likeness-queue.md) · [Portrait review](docs/portrait-review.md) · [Get started](docs/quickstart.md) · [Install](docs/installation.md) · [Agent guide](docs/agents.md) · [Troubleshooting](docs/troubleshooting.md) · [Contribute](CONTRIBUTING.md)
 
 [Download v0.347.0](https://github.com/TREE-Ind/MetahumanMaker/releases/tag/v0.347.0) · [Watch the launch film](https://github.com/TREE-Ind/MetahumanMaker/releases/download/v0.346.0/TREE_Industries_MetaHuman_Maker_Launch_Four_Characters.mp4) · [Film details](docs/launch.md)
 

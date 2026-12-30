@@ -76,7 +76,7 @@ def run(request_path,*,owner=None):
             retained_size_matches=retained_image.size==tuple(request['normal_output_size'])
     if relief_strength and not request['inputs'].get('normal'):
         raise ValueError('Inferred relief requires an existing tangent normal map')
-    if request['inputs'].get('normal') and not (steps and request['inputs'].get('retained_normal') and retained_size_matches):
+    if request['inputs'].get('normal') and (request.get('portrait_skin') or not (steps and request['inputs'].get('retained_normal') and retained_size_matches)):
         normal_target=request.get('normal_output_size')
         if normal_target is not None:
             if len(normal_target)!=2 or any(type(v) is not int or not 64<=v<=8192 for v in normal_target):raise ValueError('Normal output resolution must be through 8K')
@@ -272,12 +272,30 @@ def run(request_path,*,owner=None):
         color[color_protection>=1]=accepted[color_protection>=1]
         report['accepted_paint_protected']=True
     if anatomy_report:report['anatomy_protection']=anatomy_report
+    portrait_fields = None
+    portrait = request.get('portrait_skin')
+    if portrait and not (method in {'GENERATIVE','MATERIAL'} and color_cleanup
+                         and request['inputs'].get('mask') and request.get('material_strength')
+                         and request.get('surface_balance') and relief_strength
+                         and any(step.get('field') == 'generated_height' for step in steps)):
+        raise ValueError('Portrait skin must use the protected material-height workflow')
     shared_height=None
     if request.get('surface_balance'):
         from skin_material_core import split_surface
         shared_height,split_report=split_surface(color,mask*float(request.get('strength',1)),balance=float(request['surface_balance']),
             height_strength=float(request.get('relief_strength',.7)),radius=float(request.get('relief_radius',2))*int(request.get('output_scale',1)),
             protect=protection,valid=valid,progress=progress)
+        if portrait:
+            from portrait_skin import bake
+            with np.load(uv_path, allow_pickle=False) as data:
+                weights = data['portrait_weights']
+                if hashlib.sha256(weights.tobytes()).hexdigest() != portrait['weights']:
+                    raise ValueError('Regional skin weights changed')
+                rest = data['portrait_rest'] if portrait['strain'] else None
+            options = {k:v for k,v in portrait.items() if k not in ('weights', 'region')}
+            portrait_fields, response = bake(color, shared_height, (*surface_geometry, weights, rest),
+                options, mask, valid, protection, float(request.get('strength', 1)), directory=folder)
+            report['portrait_skin'] = dict(response, region=portrait['region'], weights=portrait['weights'])
         np.save(folder/'material-height.npy',shared_height,allow_pickle=False)
         report['surface_redistribution']=split_report
     if seam_geometry is not None:
@@ -307,7 +325,7 @@ def run(request_path,*,owner=None):
             report['new_seam_guard_passed']=bool(seams.get('continuity_measured') and introduced.get('p95',1)<=2/255 and introduced.get('max',1)<=8/255)
     save(color,folder/'candidate-albedo.png',color=True)
     reused_normal=False
-    if (steps and request['inputs'].get('retained_normal') and retained_size_matches and accepted_record and
+    if (not portrait and steps and request['inputs'].get('retained_normal') and retained_size_matches and accepted_record and
             np.array_equal(np.asarray(Image.open(folder/'candidate-albedo.png').convert('RGB')),
                            np.asarray(Image.open(folder/accepted_record['file']).convert('RGB')))):
         progress(0,1,'Retaining accepted shading')
@@ -473,6 +491,10 @@ def run(request_path,*,owner=None):
             retain_region(rough_base,'roughness');retain_region(cavity_base,'cavity')
         rough,cavity,material_report=derive(color,mask,rough_base,cavity_base,
             strength=float(request['material_strength']),protect=protection,progress=progress,height=shared_height)
+        if portrait_fields is not None:
+            from portrait_skin import finish_maps
+            finish_maps(rough, cavity, portrait_fields)
+            material_report['portrait_skin'] = report['portrait_skin']
         for kind,value in (('roughness',rough),('cavity',cavity)):
             name='candidate-'+kind+'.png'
             if request.get('preserve_material_region'):retain_region(value,kind,restore_only=True)
@@ -489,6 +511,7 @@ def run(request_path,*,owner=None):
     save(influence, folder / 'artifact-evidence.png')
     files = ['candidate-albedo.png','artifact-evidence.png'] + (['candidate-normal.png'] if (folder/'candidate-normal.png').is_file() else []) + flow_files+material_files
     if shared_height is not None:files.append('material-height.npy')
+    if portrait_fields is not None:files.append(report['portrait_skin']['fields']['file'])
     if anatomy_report:files.append('anatomy-protect.png')
     if not reused_normal and ((relief_strength and not steps) or any(step['kind']=='RELIEF' for step in steps)):files.append('relief-mask.png')
     report.update(status='ready', schema=1, seconds=time.monotonic()-started,

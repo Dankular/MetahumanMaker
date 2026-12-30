@@ -1,0 +1,340 @@
+"""One MetaHuman material binding for the Unreal editor and Blender live review.
+
+Use native refraction once. All scales are relative to the authored values of
+the current material instance. Vein opacity is absolute. Never edit an asset.
+"""
+import math
+
+SLOTS = {
+    'head_shader_shader': 'head',
+    'eyeLeft_shader_shader': 'left',
+    'eyeRight_shader_shader': 'right',
+    'eyeshell_shader_shader': 'shell',
+    'eyeEdge_shader_shader': 'tear',
+}
+# The same control can drive several physical channels on different materials.
+SCALARS = {
+    'head': {
+        'scatter': ('Scatter Distance Global Multiply',),
+        'specular': ('Specular Global Multiply',),
+        'lip': ('Specular Face Oral Lip Upper', 'Specular Face Oral Lip Lower'),
+        'rough': ('Roughness Global Multiply',),
+        'pore': ('Normal Global Strength',),
+    },
+    'eye': {
+        'wet': ('Fake Reflection Intensity', 'Cornea Roughness'),
+        'iris': ('Iris Scale',),
+        'pupil': ('Pupil Dilation',),
+        'veins': ('Sclera Irritation Veins Opacity',),
+        'wrap': ('Sclera Transmission Spread',),
+        'depth': ('Refraction Depth Scale',),
+        'softness': ('Corneal Limbus Softness', 'Limbal Ring Softness'),
+        'caustics': ('Caustics Compensation Basecolor Multiply',),
+        'shadow': ('Sclera Corner Size', 'Fake AO Strength'),
+    },
+    'shell': {'shadow': ('ShadowMultiply',)},
+    'tear': {'tear': ('Opacity',)},
+}
+VECTORS = {
+    'head': {'tone': ('Basecolor Global Multiply',),
+             'eyelid': ('Basecolor Face Orbital Eyelids Upper',)},
+    'eye': {'sclera': ('Sclera Color Multiply',), 'ring': ('Limbal Ring Color (Mult)',)},
+}
+CONTROLS = frozenset(k for table in (SCALARS, VECTORS) for row in table.values() for k in row)
+
+
+def validate(values):
+    if not isinstance(values, dict) or set(values) - CONTROLS:
+        raise ValueError('Unknown portrait material control')
+    for key, value in values.items():
+        limit = 1 if key == 'veins' else 5
+        channels = value if key == 'tone' else (value,)
+        if (not isinstance(channels, (list, tuple)) or len(channels) != (3 if key == 'tone' else 1)
+                or any(type(v) not in (int, float) or not 0 <= v <= limit for v in channels)):
+            raise ValueError('Invalid portrait value for ' + key)
+
+
+def _kind(role):
+    return 'eye' if role in ('left', 'right') else role
+
+
+def slots(face, values, include_lods=False):
+    """Resolve named slots, requiring both eyes even when the mesh is reordered."""
+    validate(values)
+    required = {role for role in SLOTS.values()
+                if any(values.keys() & table.get(_kind(role), {}).keys() for table in (SCALARS, VECTORS))}
+    indices = {}
+    for i, name in enumerate(map(str, face.get_material_slot_names())):
+        role = SLOTS.get(name)
+        if role in required:
+            if role in indices:
+                raise ValueError('Ambiguous portrait slot ' + role)
+            indices[role] = i
+        elif include_lods and 'head' in required and name.startswith('head_LOD'):
+            indices[name] = i
+    if missing := required - indices.keys():
+        raise ValueError('Missing portrait slots ' + ', '.join(sorted(missing)))
+    return indices
+
+
+def _scalar(key, name, old, factor):
+    if key == 'veins':
+        return factor
+    if key == 'depth':
+        return (old or 1.) * factor
+    if name == 'Cornea Roughness':
+        return old / max(.5, math.sqrt(factor))
+    return old * factor
+
+
+def _rgba(value):
+    return value.r, value.g, value.b, value.a
+
+
+def _verify(got, expected):
+    return all(math.isclose(a, b, rel_tol=1.e-5, abs_tol=1.e-6)
+               for a, b in zip(got, expected, strict=True))
+
+
+def apply(unreal, face, values, baseline, *, shared=(), include_lods=False):
+    """Apply one batch to private dynamic instances with readback and rollback.
+
+    Baselines belong to a single actor session. The caller retains them across
+    edits and discards them when releasing the preview. LOD fallbacks may expose
+    fewer parameters than the primary head.
+    """
+    pending = []
+    lib = unreal.MaterialEditingLibrary
+    seen = set()
+    for role, index in slots(face, values, include_lods).items():
+        mat = face.get_material(index)
+        optional = role.startswith('head_LOD')
+        if not isinstance(mat, unreal.MaterialInstanceDynamic) or mat in shared or mat in seen:
+            if optional:
+                continue
+            raise ValueError('Expected independent dynamic material for ' + role)
+        seen.add(mat)
+        kind = 'head' if optional else _kind(role)
+        for vector, table in ((False, SCALARS), (True, VECTORS)):
+            names = (lib.get_vector_parameter_names if vector else lib.get_scalar_parameter_names)(mat)
+            available = set(map(str, names))
+            for key, parameters in table.get(kind, {}).items():
+                if key not in values:
+                    continue
+                for name in parameters:
+                    if name not in available:
+                        if optional:
+                            continue
+                        raise ValueError(f'{role} lacks {name}')
+                    ref = (mat.get_path_name(), name)
+                    read = mat.get_vector_parameter_value if vector else mat.get_scalar_parameter_value
+                    write = mat.set_vector_parameter_value if vector else mat.set_scalar_parameter_value
+                    before = read(name)
+                    original = baseline.get(ref, before)
+                    factor = values[key]
+                    if vector:
+                        rgb = factor if key == 'tone' else (factor,) * 3
+                        expected = (*[x*y for x,y in zip(_rgba(original)[:3], rgb, strict=True)], original.a)
+                        target = unreal.LinearColor(*expected)
+                    else:
+                        target = _scalar(key, name, original, factor)
+                        expected = (target,)
+                    if not all(math.isfinite(x) for x in expected):
+                        raise ValueError('Non-finite material value for ' + name)
+                    pending.append((role, ref, before, read, write, vector, target, expected))
+    edits = []
+    result = {}
+    try:
+        for role, ref, before, read, write, vector, target, expected in pending:
+            name = ref[1]
+            edits.append((write, name, before))
+            write(name, target)
+            value = read(name)
+            actual = _rgba(value) if vector else (value,)
+            if not _verify(actual, expected):
+                raise RuntimeError(f'{role} failed material readback for {name}')
+            result.setdefault(role, {})[name] = list(actual) if vector else value
+    except Exception:
+        for write, name, before in reversed(edits):
+            write(name, before)
+        raise
+    for _, ref, before, *_ in pending:
+        baseline.setdefault(ref, before)
+    return result
+
+
+def fabric(u, state, subject, detail=1.,fuzz=1.,roughness=1.,stitch=0.,tint=None,bottom=None):
+    """Preserve the garment's knit, tangent-space detail, seam masks and AO."""
+    if not hasattr(state,'_portrait_cloth'):
+        state._portrait_cloth = {}
+    count = 0
+    seen = set()
+    for cloth in subject.get_components_by_class(u.MeshComponent):
+        if 'Cloth' not in cloth.get_class().get_name():
+            continue
+        for mat in cloth.get_materials():
+            if not mat or mat in seen:continue
+            seen.add(mat)
+            if isinstance(mat,u.MaterialInstanceDynamic) and '_Short' in mat.get_name():
+                for name in ('diffuse_color_1','diffuse_color_2','B_diffuse_color_1'):
+                    old = state._portrait_cloth.setdefault((mat.get_path_name(),name),mat.get_vector_parameter_value(name))
+                    mat.set_vector_parameter_value(name,u.LinearColor(*bottom,1.) if bottom else old)
+            if not isinstance(mat,u.MaterialInstanceDynamic) or '_Shirt' not in mat.get_name():
+                continue
+            params = {str(n) for n in u.MaterialEditingLibrary.get_scalar_parameter_names(mat)}
+            for name,mult in {'DetailTex_NormalStrength':detail,'B_DetailTex_NormalStrength':detail,
+                              'pilling_normal_strength':detail,'A_FuzzAmount':fuzz,'B_FuzzAmount':fuzz,
+                              'RoughnessMap_MultValue':roughness,'B_RoughnessMap_MultValue':roughness,
+                              'normal_CustomStitch_strength':1.}.items():
+                if name in params:
+                    old = state._portrait_cloth.setdefault((mat.get_path_name(),name),mat.get_scalar_parameter_value(name))
+                    mat.set_scalar_parameter_value(name,old*mult+(stitch if 'Stitch' in name else 0))
+            for name in ('diffuse_color_1','diffuse_color_2','B_diffuse_color_1'):
+                old = state._portrait_cloth.setdefault((mat.get_path_name(),name),mat.get_vector_parameter_value(name))
+                mat.set_vector_parameter_value(name,u.LinearColor(*tint,1.) if tint else old)
+            count += 1
+    state._fabric_look = dict(detail=detail,fuzz=fuzz,roughness=roughness,stitch=stitch,tint=tint,bottom=bottom)
+    return count
+
+
+def mount_fields(unreal, face, live, base, version, digest, candidate, source, create_target, draw):
+    """Mount only attested fields for this UV layout on the current dynamic preview."""
+    import hashlib
+    import json
+    from pathlib import Path
+    import re
+    if live.get('portrait_fields') or live.get('source_dna') != source:
+        raise ValueError('Release the previous skin or verify the source character')
+    if not re.fullmatch('[a-f0-9]{64}', version):
+        raise ValueError('Invalid portrait material version')
+    root = Path(base).resolve()
+    directory = (root / version).resolve()
+    if directory.parent != root or directory.name != version:
+        raise ValueError('Unexpected material location')
+
+    def check(file, sha):
+        path = (directory / file).resolve()
+        if path.parent != directory or path.name != file or not path.is_file():
+            raise ValueError('Missing portrait field ' + file)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+            raise ValueError('Changed portrait field ' + file)
+        return path
+
+    recipe = json.loads(check('receipt.json', digest).read_text(encoding='utf-8'))
+    inputs = recipe['inputs']
+    if (inputs['dna'] != candidate or inputs['parent'] != source or
+            inputs['microstructure'] != (live.get('microstructure') or {}).get('version')):
+        raise ValueError('Portrait materials belong to a different character or relief set')
+    fields = recipe['fields']
+    library = unreal.RenderingLibrary
+    def load(name):
+        item = fields[name]
+        path = check(name + '.exr', item['sha256'])
+        if path.name != item['file']:
+            raise ValueError('Unexpected portrait map role')
+        texture = library.import_file_as_texture2d(face.get_world(), path.as_posix())
+        if (not texture or texture.blueprint_get_size_x() != 1024 or texture.blueprint_get_size_y() != 1024
+                or texture.get_editor_property('virtual_texture_streaming')):
+            raise ValueError('Use a resident 1024 square portrait map')
+        return texture
+
+    handles = []
+    wet, dry = load('lip_wet'), load('lip_dry')
+    eyes = {'left':'iris_normal.L', 'right':'iris_normal.R'}
+    installed = []
+    try:
+        # Keep the original pair when an eye did not have usable observations.
+        if all(name in fields for name in eyes.values()):
+            indices = slots(face, {'iris':1.})
+            for side, name in eyes.items():
+                mat = face.get_material(indices[side])
+                if not isinstance(mat, unreal.MaterialInstanceDynamic) or any(m == mat for m,_,_,_ in handles):
+                    raise ValueError('An independent dynamic material is required for each eye')
+                old = mat.get_texture_parameter_value('Iris Normal')
+                if not old:
+                    raise ValueError('No native iris normal')
+                texture = load(name)
+                target = create_target()
+                if not target:
+                    raise RuntimeError('No linear render target for ' + name)
+                handles.append((mat, 'Iris Normal', old, target))
+                draw(target, texture, [])
+                mat.set_texture_parameter_value('Iris Normal', target)
+                if mat.get_texture_parameter_value('Iris Normal') != target:
+                    raise RuntimeError('Iris normal override failed')
+                installed.append(name)
+        live['maps'].update(maker_lip_wet=wet, maker_lip_dry=dry)
+        live['portrait_fields'] = dict(version=version, handles=handles,
+            installed=['lip_wet', 'lip_dry', *installed], source=digest)
+    except Exception:
+        _release(unreal, handles)
+        raise
+
+
+def _release(unreal, handles):
+    for mat, slot, before, target in reversed(handles):
+        if unreal.SystemLibrary.is_valid(mat) and mat.get_texture_parameter_value(slot) == target:
+            mat.set_texture_parameter_value(slot, before)
+        if unreal.SystemLibrary.is_valid(target) and (not unreal.SystemLibrary.is_valid(mat)
+                or mat.get_texture_parameter_value(slot) != target):
+            unreal.RenderingLibrary.release_render_target2d(target)
+
+
+def release_fields(unreal, live):
+    saved = live.pop('portrait_fields', None)
+    if saved:
+        _release(unreal, saved['handles'])
+        for key in ('maker_lip_wet', 'maker_lip_dry'):
+            live['maps'].pop(key, None)
+
+
+def check_fields(live):
+    data = live['portrait_fields']
+    for mat, slot, _, target in data['handles']:
+        if mat.get_texture_parameter_value(slot) != target:
+            raise RuntimeError('A fitted iris material was replaced')
+    key = ('', 'Roughness')
+    weights = dict(live['previous'][key])
+    if (any(weights.get(k, 0.) <= 0. for k in ('maker_lip_wet', 'maker_lip_dry'))
+            or live['mats'][''].get_texture_parameter_value('Roughness') != live['targets'][key]):
+        raise RuntimeError('The fitted lip roughness was replaced')
+    return {k:v for k,v in data.items() if k != 'handles'}
+
+
+
+def bind_groom(u, groom, target, *, source=None):
+    """Build a transient binding. Transfer roots only for a different verified rest mesh."""
+    if not groom or not target or source == target:
+        raise ValueError('Provide a groom and a distinct target for transfer')
+    if source and not u.SystemLibrary.is_valid(source):
+        raise ValueError('The source face has been unloaded')
+    binding = u.new_object(u.GroomBindingAsset)
+    binding.groom = groom
+    if source:
+        binding.source_skeletal_mesh = source
+    binding.target_skeletal_mesh = target
+    binding.num_interpolation_points = 100
+    binding.build(u.OnGroomBindingAssetBuildComplete())
+    if (binding.groom != groom or binding.target_skeletal_mesh != target or
+            binding.source_skeletal_mesh != source):
+        raise RuntimeError('Groom transfer lost its source or target mesh')
+    return binding
+
+
+def groom_state(u, face, components, *, source=None):
+    """Read back native component visibility, target identity and strand counts."""
+    target = face.get_editor_property('skeletal_mesh_asset')
+    result = {}
+    for name, component in components.items():
+        if not component or not component.is_visible() or component.get_attach_parent() != face:
+            raise RuntimeError('Missing fitted groom ' + name)
+        binding = component.binding_asset
+        if (not binding or binding.target_skeletal_mesh != target or
+                binding.source_skeletal_mesh != source or binding.groom != component.groom_asset):
+            raise RuntimeError('Groom is bound to another face ' + name)
+        groups = component.groom_asset.get_editor_property('hair_groups_info')
+        count = sum(int(group.get_editor_property('num_curves')) for group in groups)
+        if not count:
+            raise RuntimeError('Empty fitted groom ' + name)
+        result[name] = dict(curves=count, transferred=source is not None, visible=True)
+    return result

@@ -1,0 +1,217 @@
+"""Exercise the actual reversible portrait worker without Unreal or proprietary assets."""
+import json
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'create_metahuman'))
+import portrait_fit as fit
+import portrait_fit_surface as surface
+
+
+def camera():
+    return dict(at=[0,0,-10],right=[1,0,0],down=[0,1,0],ahead=[0,0,1],focal=400.)
+
+
+def view(vertices, regions, role='primary', name=None):
+    return dict(name=name or role,role=role,camera=camera(),camera_checked=True,hair_clear=True,
+                regions=regions,target=fit.project(vertices,camera()).tolist())
+
+
+def receipt(v):
+    v['captures'] = [dict(id=str(i),camera=deepcopy(v['camera']),light='fixed',pose='rest',
+                          quality='same') for i in range(4)]
+
+
+def paired():
+    return dict(reference=[0.,0.],control=[4.,5.],repeat=[4.1,5.1],
+                candidate=[2.,3.],again=[2.1,3.1])
+
+
+class Geometry(unittest.TestCase):
+    def setUp(self):
+        self.base = np.array([[-1.,0,0],[1.,0,0],[0.,1.,0],[0.,-1.,0]])
+        self.tri = [[0,1,2],[0,3,1]]
+
+    def test_native_and_maker_projection(self):
+        p = [[1.,1.,10.]]
+        np.testing.assert_allclose(fit.project(p,camera()),[[532.,532.]])
+        np.testing.assert_allclose(fit.project(p,[0.,0.,0.,np.log(2.),-4.,1.]),[[-2.,3.]])
+        with self.assertRaises(ValueError):
+            fit.project([[1,1,-10]],camera())
+
+    def test_pose_specific_throat_and_fold_leave_chin_fixed(self):
+        views = []
+        for role,tag,target in [('profile','throat',8.),('oblique','fold',-2.)]:
+            v = view(self.base,{'chin':[0,1],tag:[2]},role)
+            v.update(indices=[[0,1],[1,0],[2,3]],weights=[[1.,0],[1.,0],[.9,.1]],
+                     normals=[[1.,0],[1.,0],[1.,0]])
+            v['target'] = fit.project([self.base[0],self.base[1],[0.,.8,0.]],camera()).tolist()
+            v['target'][2][0] += target
+            v['controls'] = {tag:{'jaw':[0.,0.,1.,0.]}}
+            views.append(v)
+        request = dict(vertices=self.base.tolist(),views=views,triangles=self.tri)
+        original = deepcopy(request)
+        result = fit.refine(request)
+        json.dumps(result,allow_nan=False)
+        self.assertEqual(request,original)
+        self.assertFalse(result['applied'])
+        poses = result['candidate']['poses']
+        for who,tag,sign in [('profile','throat',1),('oblique','fold',-1)]:
+            layer = poses[who][tag]
+            self.assertEqual(layer['indices'],[2])
+            self.assertGreater(layer['joint_offsets']['jaw'][0]*sign,0)
+            self.assertLess(layer['evidence'][who]['mesh']['max_edge_strain'],.22)
+        views[0]['assisted'] = True
+        self.assertNotIn('profile',fit.refine(request)['candidate']['poses'])
+        views[1]['visible'] = [False,False,True]
+        self.assertEqual(fit.refine(request)['status'],'hold')
+
+    def test_existing_throat_budget_and_fixed_chin(self):
+        baseline = np.array([[-1.,0,0],[1.,0,0],[1.,2.,0],[-1.,2.,0]])
+        weights = {'throat':[0.,1.,1.,0.]}
+        tri = [[0,1,2],[0,2,3]]
+        contacts = [dict(edge=[1,2],fraction=f,ray=[1.,0.],error_px=-3.,target=True)
+                    for f in (.2,.5,.75)]
+        contacts.append(dict(edge=[0,3],fraction=.5,ray=[1.,0.],error_px=0.))
+        def result(start):
+            moved = baseline+np.outer(weights['throat'],[start,0.,0.])
+            return surface.profile_offsets(moved,tri,camera(),1024,weights,
+                                            {'throat':[start,0.,0.]},contacts)
+        solved = result(.3)
+        self.assertEqual(solved['status'],'projected')
+        self.assertGreater(min(solved['gain_px']),2.)
+        self.assertEqual(solved['protected_shift_px'],[0.])
+        self.assertLessEqual(solved['maximum_cm'],.45)
+        self.assertLess(solved['mesh']['max_edge_strain'],.22)
+        with self.assertRaises(ValueError):
+            result(.46)
+        locked = deepcopy(contacts)
+        locked[-1].update(edge=[1,2])
+        constrained = surface.profile_offsets(baseline,tri,camera(),1024,weights,{},locked)
+        self.assertLessEqual(max(constrained['gain_px']),.181)
+        frozen = surface.profile_offsets(baseline,tri,camera(),1024,weights,{},contacts,
+                                         fixed_vertices=[2])
+        self.assertEqual(frozen['status'],'hold')
+        self.assertNotIn('joint_offsets',frozen)
+
+    def test_support_tail_filters_lids_and_inner_brow(self):
+        v = view(self.base,{'brow.R':[0],'lid.R':[1],'brow_inner.R':[2]},'support')
+        v['target'][0][1] += 4.
+        controls = {'brow.R':{'lid-linked':[.6,.001,0.,0.],'inner':[.2,0.,.1,0.],
+                              'isolated':[.5,0.,0.,0.]}}
+        request = dict(vertices=self.base,views=[v],controls=controls)
+        layer = fit.refine(request)['candidate']['poses']['support']['brow.R']
+        self.assertEqual(set(layer['excluded']),{'lid-linked','inner'})
+        self.assertEqual(layer['indices'],[0])
+        self.assertGreater(layer['joint_offsets']['isolated'][1],0)
+        self.assertLessEqual(layer['joint_offsets']['isolated'][1],.2)
+        for key in ('hair_clear','camera_checked'):
+            v[key] = False
+            self.assertEqual(fit.refine(request)['status'],'hold')
+            v[key] = True
+        v['visible'] = [False,True,True,True]
+        self.assertEqual(fit.refine(request)['status'],'hold')
+
+    def test_lip_pair_projection_cannot_masquerade_as_joint_control(self):
+        v = view(self.base,{'corner.L':[0],'lip':[2]})
+        v['target'][0][1] -= 2.
+        v['target'][1][1] -= 2.
+        request = dict(vertices=self.base,views=[v],controls={'corner.L':{'corner':[1.,.5,0.,0.]}})
+        self.assertEqual(fit.refine(request)['status'],'hold')
+        request['seal'] = {'pairs':[[0,1]]}
+        layer = fit.refine(request)['candidate']['poses']['primary']['corner.L']
+        self.assertNotIn('joint_offsets',layer)
+        self.assertEqual(layer['indices'],[0,1])
+        np.testing.assert_allclose(layer['delta_cm'][0],layer['delta_cm'][1])
+        self.assertLess(layer['delta_cm'][0][1],0)
+        self.assertLessEqual(abs(layer['delta_cm'][0][1]),.10)
+
+    def test_bridge_veto_by_one_window_or_camera(self):
+        views = [view(self.base,{'bridge':[0]},role) for role in ('primary','shoulder')]
+        views[1]['camera']['at'][0] = 1.
+        for v in views:
+            v['target'] = fit.project(self.base,v['camera']).tolist()
+            v['target'][0][0] += 3.
+            receipt(v)
+            v['tests'] = {t:paired() for t in ('pitch','clay','alar.L','alar.R','lower_nose',
+                     'lid.L','lid.R','iris.L','iris.R','bridge_windows','tip_width')}
+        request = dict(vertices=self.base,views=views,triangles=self.tri)
+        self.assertIn('bridge',fit.refine(request)['candidate']['shared'])
+        views[1]['tests']['bridge_windows']['candidate'][1] = 6.
+        views[1]['tests']['bridge_windows']['again'][1] = 6.
+        self.assertEqual(fit.refine(request)['status'],'hold')
+        views[1]['tests']['bridge_windows'] = paired()
+        views[1]['captures'][1]['camera']['focal'] += 1.
+        self.assertEqual(fit.refine(request)['status'],'hold')
+
+
+class Appearance(unittest.TestCase):
+    def test_lower_strips_only_on_turned_guide(self):
+        data = dict(points=[[[0,0,2],[0,0,1],[0,0,0],[0,0,-1],[0,0,-.8]]],
+                    upper=[[False,True,False,False,False]],middle=[[False,False,False,True,False]],
+                    lower=[[False,False,False,False,True]],samples=[
+                    dict(strip=s,reference=[.7,.6,.5],control=[.5,.4,.3],repeat=[.51,.41,.31])
+                    for s in ('middle','lower')])
+        lock = surface.lock_colour(data)
+        self.assertEqual(lock['weight'][0][:2],[0.,0.])
+        self.assertEqual(lock['weight'][0][-2:],[1.,1.])
+        self.assertGreater(min(lock['linear_gain']),0)
+        data['samples'][0]['reference'][0] = .45
+        with self.assertRaises(ValueError):
+            surface.lock_colour(data)
+
+    def test_guide_coverage_preserves_root_and_protected_prefix(self):
+        guides = dict(points=[[[0,0,0],[0,1,0],[0,2,0],[0,3,0]]],target=[[517.,632.]],
+                      protected=[[False,True,False,False]])
+        out = surface.move_guides(guides,camera())
+        np.testing.assert_array_equal(out['delta_cm'][0][:2],np.zeros((2,3)))
+        np.testing.assert_allclose(out['after'],[[0.,0.]])
+
+    def test_linear_separation_never_removes_dark_mark(self):
+        y,x = np.indices((41,41))
+        r = np.hypot(y-20,x-20)
+        mark = r<2
+        neutral = np.full((41,41,3),.4)
+        neutral[(r<5)&~mark] = .55
+        paint = neutral.copy()
+        paint[mark] = .1
+        maps = dict(neutral=neutral,painted=paint,lit=paint+.02,mark=mark,radius=6.)
+        out = surface.separate_maps(maps)
+        correction = np.asarray(out['neutral_delta'])
+        self.assertTrue((correction[r==3]<0).all())
+        # Radius is measured from the edge of the two-pixel mark.
+        self.assertFalse(correction[mark|(r>=8)].any())
+        np.testing.assert_allclose(out['cosmetic'],paint-neutral)
+        np.testing.assert_allclose(out['highlights'],.02)
+
+    def test_eye_observations_and_panel_controls(self):
+        def iris(value):
+            return dict(method='VISIBLE_IRIS_ANNULUS',
+                        eyes=dict(image_left=dict(status='observed',srgb=[value]*3,
+                                                 geometry=dict(aperture_over_width=.3))))
+        out = surface.eyes(dict(reference=iris(.4),control=iris(.3),
+                           glint=dict(image_left=dict(count=1,offset_iris_radii=[.2,.3]))))
+        self.assertGreater(out['eyes']['image_left']['trial_iris_gain'],1.)
+        self.assertEqual(out['eyes']['image_right']['status'],'unavailable')
+        panel = dict(reference=[2.,3.],control=[5.,5.],repeat=[5.,5.],
+                     panel=[1.,1.],panel_repeat=[1.,1.],trial_power=8.)
+        self.assertEqual(surface.panel(panel)['power'],4.)
+        panel['panel_repeat'][0] = 6.
+        with self.assertRaises(ValueError):
+            surface.panel(panel)
+
+    def test_single_failed_repeated_station_vetoes_field(self):
+        test = paired()
+        self.assertEqual(surface.measure(test)['status'],'improved')
+        test['candidate'][1] = test['again'][1] = 5.2
+        self.assertEqual(surface.measure(test)['status'],'regressed')
+        test['visible'] = False
+        self.assertEqual(surface.measure(test)['status'],'unobserved')
+
+
+if __name__=='__main__':
+    unittest.main()

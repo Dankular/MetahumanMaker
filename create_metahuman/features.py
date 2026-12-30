@@ -482,6 +482,9 @@ class CM_Features(bpy.types.PropertyGroup):
     eye_iris_exposure: FloatProperty(name='Iris Exposure',default=3,min=-3,max=6)
     eye_sclera_exposure: FloatProperty(name='Sclera Exposure',default=1,min=-3,max=3)
     eye_iris_radius: FloatProperty(name='Iris Size',default=.16,min=.08,max=.28)
+    portrait_eye_strength: FloatProperty(name='Iris Relief',default=.6,min=0,max=1)
+    photo_fit_optics: BoolProperty(name='Fit Iris & Tear Film',default=True,
+        description='Check each eye independently, retaining visible iris samples from real references')
     eye_native_enabled: BoolProperty(name='Creator Eye Appearance',default=False)
     eye_native_tint: FloatVectorProperty(name='Iris Tint',subtype='COLOR',size=3,min=0,max=1,default=(.65,.7,.75))
     eye_native_saturation: FloatProperty(name='Iris Saturation',min=0,max=4,default=0)
@@ -647,6 +650,18 @@ class CM_Features(bpy.types.PropertyGroup):
         description='Keep source hand/foot detail with broad color matching, retain their shading maps, and anchor the neck to the head boundary during generated skin edits')
     skin_solver_material_strength: FloatProperty(name='Derive Skin Material',default=0,min=0,max=1,
         description='Artistic albedo-driven roughness and microcavity over retained source maps; not measured reflectance')
+    portrait_skin: BoolProperty(name='Regional Portrait Skin', default=False,
+        description='Add region-specific pore, follicle, oil and pigment response to the retained height recipe')
+    portrait_region: EnumProperty(name='Portrait Region', default='AUTO', items=[
+        ('AUTO', 'Facial Weights', 'Use this mesh’s facial influences'),
+        ('nose', 'Nose', 'Paint a nose mask'), ('cheek', 'Cheeks & Jaw', 'Paint a cheek or jaw mask'),
+        ('forehead', 'Forehead', 'Paint a forehead mask'), ('lips', 'Lips', 'Paint a lip mask')])
+    portrait_detail: FloatProperty(name='Pores & Follicles', default=.65, min=0, max=1)
+    portrait_melanin: FloatProperty(name='Melanin Tint', default=0, min=-1, max=1)
+    portrait_haemoglobin: FloatProperty(name='Haemoglobin Tint', default=0, min=-1, max=1)
+    portrait_strain: BoolProperty(name='Filter by Current Deformation', default=False,
+        description='Bake this pose’s directional strain relative to the rest mesh. Enable only on a registered expression')
+    portrait_seed: IntProperty(name='Pore Seed', default=1284, min=0, max=2147483647)
     skin_solver_surface_balance: FloatProperty(name='Move Shading into Surface Maps',default=0,min=0,max=1,
         description='Separate fine achromatic shading from generated color and use one shared height field for normals, roughness and cavity; retains crisp pigmentation')
     skin_solver_sr_python: StringProperty(name='Diffusion Python',subtype='FILE_PATH',

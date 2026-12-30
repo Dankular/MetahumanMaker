@@ -37,7 +37,7 @@ def stamp(context):
     models = Path(bpy.path.abspath(f.model_dir))
     resources = [(name, (models / name).stat().st_size, (models / name).stat().st_mtime_ns)
                  for name in ('gnm_head.npz', 'head_sparse_68.txt', 'face_landmarker.task')]
-    return (s.project_dir, s.part, s.character_name, f.generated_head_height,f.photo_fit_precision,f.photo_fit_scalp_outline,
+    return (s.project_dir, s.part, s.character_name, f.generated_head_height,f.photo_fit_precision,f.photo_fit_scalp_outline,f.photo_fit_optics,
             str(models.resolve()), f.inference_python, resources,
             head_model.coefficients(f).tolist(), [(c.key, c.value) for c in f.face_controls],
             [(o.as_pointer(), geometry_stamp(context, o)) if o else None for o in objects])
@@ -130,7 +130,8 @@ def start(context, filename=None, *, multiview=False):
     request = folder / 'request.json'
     initial = head_model.coefficients(f).tolist()
     request.write_text(json.dumps({'photo': str(photo.resolve()), 'models': str(models.resolve()),
-                                  'initial': initial, 'parent': os.getpid(),'precision':f.photo_fit_precision,'scalp_outline':f.photo_fit_scalp_outline, **extra}), encoding='utf-8')
+                                  'initial': initial, 'parent': os.getpid(),'precision':f.photo_fit_precision,'scalp_outline':f.photo_fit_scalp_outline,
+                                  'portrait_optics':f.photo_fit_optics, **extra}), encoding='utf-8')
     environment = os.environ.copy()
     environment.update(OPENBLAS_NUM_THREADS='4', OMP_NUM_THREADS='4')
     with (folder / 'worker.log').open('w', encoding='utf-8') as log:
@@ -281,6 +282,13 @@ def apply(context):
             source = s.source
             source['cm_photo_reference'] = image
             source['cm_photo_fit_report'] = json.dumps(job['report'])
+            optics = job['report'].get('portrait_optics')
+            if optics and all(optics['eyes'][side]['donor'] is not None for side in 'LR'):
+                import hashlib
+                evidence = job['folder'] / 'portrait-optics.npz'
+                if optics['sha256'] != hashlib.sha256(evidence.read_bytes()).hexdigest():
+                    raise ValueError('The eye fit changed since reconstruction')
+                source['cm_portrait_optics'] = str(evidence.relative_to(job['folder'].parent.parent))
             if multiview:
                 source.parent = original.parent
                 source.matrix_parent_inverse = original.matrix_parent_inverse.copy()
