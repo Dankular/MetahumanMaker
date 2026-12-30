@@ -229,5 +229,152 @@ class Surfaces(unittest.TestCase):
         self.assertFalse(result['automatic_lod_verified'])
 
 
+
+class HandRegistration(unittest.TestCase):
+    def observation(self):
+        pose = np.zeros((33,3))
+        pose[15:17] = [[.2,.3,.85],[.85,.2,.9]]
+        xy = np.array([[200.+i*5,300.+i*2] for i in range(21)])
+        xyz = np.column_stack((np.arange(21)*.008,np.zeros((21,2))))
+        return pose,[dict(confidence=.95,category='Left', turn=i%4,crop=('full' if i<4 else 'l35'),
+                          xy=(xy+i*.3).tolist(),xyz=xyz.tolist()) for i in range(8)]
+
+    def test_require_complete_repeated_hand_and_independent_wrist(self):
+        import portrait_hands as hands
+        pose,data=self.observation()
+        seen=hands.select(data,pose,[1000,1000])
+        self.assertIn(seen['l']['sample'],data)
+        self.assertTrue(seen['l']['wrist_supported'])
+        self.assertIn('holds',seen['r'])
+        self.assertIn('holds',hands.select(data[:4],pose,[1000,1000])['l'])
+        pose[15,0]-=.03
+        self.assertFalse(hands.select(data,pose,[1000,1000])['l']['wrist_supported'])
+        pose[16]=pose[15]
+        self.assertIn('holds',hands.select(data,pose,[1000,1000])['l'])
+        data[0]['xy'].pop()
+        with self.assertRaises(ValueError):
+            hands.select(data,pose,[1000,1000])
+
+    def test_forearm_chain_keeps_elbow_and_holds_out_all_tips(self):
+        import portrait_hands as hands
+        pos = dict(upperarm_l=np.array([0.,-23.,100.]),lowerarm_l=np.array([0.,0.,100.]),
+                   hand_l=np.array([25.,0.,100.]))
+        identity=[0.,0.,0.,1.]
+        bones={'hand_l':dict(xyzw=identity)}
+        xyz=[pos['hand_l']]
+        for i,k in enumerate(hands.DIGITS):
+            prev='hand_l'
+            for j in range(1,4):
+                name=k+'_%02d_l'%j
+                bones[name]=dict(parent=prev,xyzw=identity,xyz=[3.,0.,0.])
+                pos[name]=np.array([29.+3*j,0.,(i-2)*2.+100.])
+                xyz.append(pos[name])
+                prev=name
+            xyz.append(xyz[-1]+[2.3,0.,0.])
+        xy=np.array([512.,512.])+1000*np.asarray(xyz)[:,:2]/np.asarray(xyz)[:,2:]
+        view=dict(at=[0.,0.,0.],right=[1.,0.,0.],down=[0.,1.,0.],ahead=[0.,0.,1.],f=1000.,wh=[1024,1024])
+        chosen=dict(sample=dict(xy=xy.tolist(),xyz=(np.array(xyz)*.01).tolist()),
+                    radius_px=168.,worst_px=2.,wrist_supported=True)
+        args=pos,{k:np.eye(3) for k in pos},bones,view,'l'
+        result=hands.fit_arm(*args,chosen)
+        self.assertEqual(len(result['tracks']),17)
+        self.assertNotIn('upperarm_l',result['tracks'])
+        self.assertLess(result['wrist_px'][1],1.e-6)
+        for k in hands.TIPS:
+            chosen['sample']['xy'][k][1]+=100
+            chosen['sample']['xyz'][k][2]+=.01
+        changed=hands.fit_arm(*args,chosen)
+        self.assertEqual(result['tracks'],changed['tracks'])
+        self.assertIn('held-out fingertip',changed['holds'])
+
+    def test_private_release_not_reused_in_production(self):
+        from unreal_portrait_render import hand_pose
+        fitted = dict(source='one',body=True)
+        tracks = {k:[0.,0.,0.,1.] for k in ('lowerarm_l','hand_l')}
+        item = dict(tracks=tracks,holds=['native readback required'])
+        evidence = dict(source='one',sides={'l':dict(release=item)})
+        self.assertEqual(hand_pose(fitted,evidence),{})
+        self.assertEqual(hand_pose(fitted,evidence,isolated_trial=True),tracks)
+        with self.assertRaisesRegex(ValueError,'reference'):
+            hand_pose(fitted,dict(evidence,source='two'),isolated_trial=True)
+        item.update(holds=[],native_contacts_verified=True,registered=True)
+        self.assertEqual(hand_pose(fitted,evidence),tracks)
+        tracks['neck_01']=[0.,0.,0.,1.]
+        with self.assertRaisesRegex(ValueError,'hand keys'):
+            hand_pose(fitted,evidence)
+
+    def test_native_standing_pose_keeps_new_rest_lengths(self):
+        from unreal_portrait_assembly import standing_tracks
+        import copy
+        rest = [0.,0.,0.,1.]
+        source={k:dict(parent='root',xyzw=rest,scale=[1.]*3,xyz=[0.,0.,1.]) for k in (
+                'clavicle_l','clavicle_r','upperarm_l','upperarm_r','lowerarm_l','lowerarm_r',
+                'hand_l','hand_r','index_01_l','neck_01','thigh_l')}
+        recipient=copy.deepcopy(source)
+        recipient['hand_l']['xyz'][2]=1.2
+        controls={k:rest for k in source}
+        tracks=standing_tracks(source,recipient,controls,digits={'index_01_l':rest})
+        self.assertIn('index_01_l',tracks)
+        self.assertNotIn('thigh_l',tracks)
+        self.assertNotIn('neck_01',tracks)
+        self.assertEqual(len(tracks),9)
+        with self.assertRaises(ValueError):
+            standing_tracks(source,recipient,controls,digits={'head':rest})
+        recipient['hand_l']['scale'][0]=1.1
+        with self.assertRaises(ValueError):
+            standing_tracks(source,recipient,controls)
+
+    def test_solver_history_is_replayed_on_a_fresh_copy(self):
+        import portrait_body as body
+        from types import SimpleNamespace
+        settings = {k:1. for k in body.BASE_LOCKS}
+        editor=SimpleNamespace(get_body_constraints=lambda *a:[SimpleNamespace(name=k,target_measurement=v)
+                                                              for k,v in settings.items()])
+        plan=dict(request=dict(sample=[0.,.75,1.5],locks=list(body.BASE_LOCKS)),
+                  solve=dict(amount=1.1,clipped=False),targets={**settings,body.STYLE:1.1})
+        with patch.object(body,'controls') as fn:
+            body.replay(editor,object(),plan)
+            self.assertEqual([x.args[-1] for x in fn.call_args_list],[.75,1.5,1.1])
+            settings['Height']+=1
+            with self.assertRaises(ValueError):
+                body.replay(editor,object(),plan)
+            self.assertEqual(fn.call_count,3)
+
+    def test_all_collar_welds_and_non_collar_gains_survive_native_import(self):
+        import portrait_body as body
+        vertices=np.zeros((30455,3))
+        vertices[:,0]=np.arange(len(vertices))*.1
+        mesh=vertices[:24049].copy()
+        mesh[92:,2]=1.
+        meshes=[mesh]*8
+        plan=dict(proof=dict(shift_cm=[0.]*3,matched=92,blend_cm=[.1,.5],
+            lods=[dict(lod=i,head=len(mesh),fixed=len(mesh)-92,vertices=len(mesh)) for i in range(8)]),
+            solve=dict(hip_cm=21.))
+        def evaluate(active):
+            return body.check_import(plan,meshes=[active]+meshes[1:],reference=meshes,registered=meshes,
+                reconstructed=meshes,fitted_body=vertices,native_body=vertices,joint_spans=dict(thigh=21.))
+        self.assertEqual(evaluate(mesh)['matched'],92)
+        for i in (0,91,92,24048):
+            moved=mesh.copy()
+            moved[i,1]+=.0008
+            with self.assertRaises(ValueError):evaluate(moved)
+        self.assertEqual(body.surface_hash(mesh,len(mesh)),body.surface_hash(mesh.tolist(),len(mesh)))
+        with self.assertRaises(ValueError):body.surface_hash(mesh,92)
+
+    def test_arbitrary_skeleton_scales_are_not_converted_to_girth(self):
+        import portrait_body as body
+        valid = dict(holds=[],native_disagreement=[],apparel_components=1)
+        evidence=dict(bilateral=dict(hip=dict(applied=1.04,reason='supported'),
+                                     shoulder=dict(applied=1.)),views=[valid,valid])
+        plan=body.request(evidence,direction='positive')
+        self.assertNotIn('Hip',plan['locks'])
+        measurements=[dict(amount=x,spans=dict(upperarm=39.,thigh=19.+.64*x)) for x in plan['sample']]
+        self.assertAlmostEqual(body.estimate(plan,measurements)['amount'],.76/.64)
+        measurements[1]['spans']['thigh']=17.
+        self.assertIn('hold',body.estimate(plan,measurements))
+        evidence['views'].pop()
+        self.assertIsNone(body.request(evidence,direction='positive'))
+
+
 if __name__ == '__main__':
     unittest.main()

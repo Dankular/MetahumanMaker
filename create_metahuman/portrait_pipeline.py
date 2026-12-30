@@ -137,6 +137,12 @@ def verify_capture(fit, capture):
     approved = fit.get('view_choices',{})
     role = capture.get('view_role')
     applied = []
+    if approved.get('motion'):
+        profile=approved['motion']
+        _require(profile==capture.get('motion') and profile['version']==active['version']
+                 and profile['dna']==capture['dna'] and profile['gains']==
+                 fit['evidence']['motion_response']['calibrated'], 'Missing calibrated strain response')
+        applied.append('motion')
     if approved.get('iris'):
         rule = approved['iris']
         key = rule['variable']
@@ -147,7 +153,17 @@ def verify_capture(fit, capture):
         applied.append('iris')
     if approved.get('primary'):
         choice = approved['primary']
-        _require(role=='primary' and _digest(choice['combined'])==_digest(capture['pose_input']),
+        pose = choice['combined']
+        eyes = approved.get('eyes')
+        if eyes:
+            _require(eyes['source']==pose and eyes['dna']==capture['dna'] and eyes['version']==active['version']
+                     and eyes['proof']==fit['evidence']['eye_alignment']['sha256']
+                     and eyes['proofs']=={k:fit['evidence'][k]['sha256'] for k in ('film','film_support')},
+                     'Eye review belongs to another fit')
+            verify_eyes(eyes,capture['makeup'],capture['eye_settings'])
+            applied.append('eyes')
+            pose=eyes['pose']
+        _require(role=='primary' and _digest(pose)==_digest(capture['pose_input']),
                  'Wrong pose or missing approved correction')
         applied.append(choice['name'])
     if approved.get('brow'):
@@ -156,7 +172,20 @@ def verify_capture(fit, capture):
         _require(proof.get('visible') and proof.get('transferred') and proof['curves']==action['curves'],
                  'Missing approved eyebrow accessory')
         applied.append('brow')
-    return dict(frame=capture['sha256'], mounted=sorted(active['installed']), reviewed=applied,
+    assembly = capture.get('assembly')
+    if assembly:
+        measured=fit['evidence']['body_sweep']
+        _require(assembly['measured']==_stamp(measured)
+                 and all(assembly[k]==measured[k] for k in ('parent','dna','full_dna','version','layout',
+                                                            'plan','face','body','skeleton'))
+                 and assembly['version']==active['version'] and measured['dna']==fit['dna']
+                 and measured['parent']==fit['parent'] and assembly['matched']==measured['checked']['matched']==92
+                 and assembly['max_weld_mm']==measured['checked']['max_weld_mm']<=.005
+                 and assembly['layout']==material['inputs']['layout'] and assembly['full_dna']!=fit['dna']
+                 and not assembly.get('pose_scales') and not measured.get('anatomy_transfer',True),
+                 'Unverified native body or doubled width compensation')
+        applied.append('body')
+    return dict(frame=capture['sha256'], mounted=sorted(active['installed']), reviewed=applied, assembly=assembly,
                 prepared_only=sorted(set(material['fields']) - set(active['installed'])),
                 makeup=sorted(capture['makeup']), grooms=capture['grooms'])
 
@@ -704,3 +733,62 @@ def neck_choice(fit, original):
         elif value['status'] not in ('protected','improved'):
             return None
     return profile_trial(fit,original['view'],original['joint_offsets'])
+
+def eye_choice(fit, row, review, capture):
+    """Combine only independently inspected liner, aim and opening controls.
+
+    Hold the other eye and all skin and pigment channels fixed. Neither an
+    unmeasured margin nor a pooled improvement can override a worse result.
+    """
+    if not review.get('keep') or row['view']['role']!='primary':
+        return None
+    evidence = fit['evidence']
+    alignment = evidence['eye_alignment']
+    proofs = {k:evidence[k]['sha256'] for k in ('film','film_support')}
+    key = review['test']
+    if (alignment['sha256']!=review.get('report') or any(review.get(k)!=v for k,v in proofs.items())
+            or alignment['camera']!=_stamp(row['view']) or key not in alignment['checks']):
+        return None
+    test = alignment['checks'][key]
+    if any(not test[s]['closer'] or test[s]['further'] for s in 'LR'):
+        return None
+    for name in ('film','film_support','eye_alignment'):
+        _require(evidence[name]['dna']==fit['dna'] and evidence[name]['version']==fit['materials']['version'],
+                 'Eye tests from another identity')
+    values = test['inputs']
+    _require(set(values)=={'raw','liner'} and .1<=values['liner']<=1.,'Unapproved cosmetic trial')
+    controls = values['raw']
+    _require(controls and all(re.fullmatch('eye(Look(Left|Right|Up|Down)|UpperLidUp)[LR]',k)
+             and 0.<=v<=1. and abs(v-row['raw'][k])<=(.051 if k.startswith('eyeLook') else .18)
+             for k,v in controls.items()),'Excessive or unrelated gaze adjustment')
+    changed = dict(row,raw={**row['raw'],**controls})
+    base = {k:v for k,v in changed.items() if k not in ('view','joint_offsets')}
+    _require(capture['dna']==row['dna']==fit['dna'] and capture['label']=='e0_'+key+'_0'
+             and capture['base']==_stamp(base) and capture['camera']==row['view']
+             and capture['offsets']==row['joint_offsets']
+             and all(capture['eye_pose'][k]==v for k,v in controls.items()),'Unmatched eye pose')
+    lamp = capture['optical']['lights']['Portrait eye reflection']
+    actual = {'eye specular':lamp['specular'],'eye radius':lamp['radius']}
+    for side in 'LR':
+        _require(actual==evidence['film']['checks'][side]['softspot']['optical']
+                 and actual==evidence['film_support']['checks'][side]['softspot']['settings'],
+                 'Catchlight not verified in both views')
+    return dict(dna=fit['dna'],version=alignment['version'],source=_stamp(row),pose=_stamp(changed),
+                proof=alignment['sha256'],proofs=proofs,controls=controls,light=actual,
+                makeup=capture['makeup'],liner=round(values['liner'],4),
+                unresolved={s:test[s]['unresolved'] for s in 'LR'})
+
+
+def reviewed_eyes(row, decision, version):
+    """Apply once, after the baseline groom has been bound to the approved pose."""
+    _require(row['view']['role']=='primary' and row['dna']==decision['dna'] and version==decision['version']
+             and _stamp(row)==decision['source'],'Different primary eye registration')
+    pose = dict(row,raw={**row['raw'],**decision['controls']})
+    _require(_stamp(pose)==decision['pose'],'Eye control changed')
+    return pose
+
+
+def verify_eyes(decision, makeup, optics):
+    lamp = optics['lights']['Portrait eye reflection']
+    _require(makeup==decision['makeup'] and all(math.isclose(lamp[k],decision['light']['eye '+k],
+             abs_tol=1.e-6) for k in ('specular','radius')),'Missing reviewed liner or catchlight')

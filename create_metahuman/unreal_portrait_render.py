@@ -296,3 +296,60 @@ def move_key(unreal, face, actor, camera, azimuth):
         actor.set_actor_location_and_rotation(start,rotation,False,True)
         raise
     return actor,start,rotation
+
+
+def hand_pose(fitted, evidence, *, isolated_trial=False):
+    """Allow a palm/forearm candidate only on its own calibrated body and camera.
+
+    Contact trials may be read back on a throwaway sequence before review.
+    Production requires a measured native release and separate registration.
+    """
+    if not fitted.get('body') or evidence.get('source') != fitted.get('source') or not fitted.get('source'):
+        raise ValueError('Different hand reference')
+    changes = {}
+    for side, data in evidence['sides'].items():
+        if side not in ('l','r'):
+            raise ValueError('Different hand side')
+        arm = {'lowerarm_'+side,'hand_'+side}
+        digits = {d+'_%02d_'%j+side for d in ('thumb','index','middle','ring','pinky') for j in (1,2,3)}
+        release = data.get('release') or {}
+        pose = release if release.get('tracks') else data.get('fingers') or {}
+        tracks = pose.get('tracks')
+        if not tracks:
+            continue
+        if not isolated_trial and (pose.get('holds') or not pose.get('native_contacts_verified')
+                                   or not pose.get('registered')):
+            continue
+        expected = arm if pose is release else arm|digits
+        correction = pose.get('contact_adjustment',{})
+        if correction.get('tracks'):
+            support = correction['elbow']
+            if support not in ('fixed','visible','occluded') or (
+                    support=='occluded' and 'lowerarm_'+side not in fitted.get('missing',())):
+                raise ValueError('Different elbow observation')
+            if support!='fixed':
+                expected=expected|{'upperarm_'+side}
+            if set(correction['tracks'])!=expected-digits:
+                raise ValueError('Unexpected contact correction')
+            tracks = dict(tracks,**correction['tracks'])
+        if set(tracks)!=expected or any(len(q)!=4 or not math.isclose(math.hypot(*q),1.,abs_tol=1.e-6)
+                                        for q in tracks.values()):
+            raise ValueError('Unverified hand keys')
+        changes.update(tracks)
+    return changes
+
+
+def read_hand_pose(component, names):
+    """Return world transforms from the evaluated animation, including corrective joints."""
+    if len(names)!=component.get_num_bones() or any(
+            component.get_bone_index(k)!=i for i,k in enumerate(names)):
+        raise ValueError('Different body skeleton')
+    values = []
+    for key in names:
+        t = component.get_bone_transform(key)
+        p,q,s = t.translation,t.rotation,t.scale3d
+        row = [p.x,p.y,p.z,q.x,q.y,q.z,q.w,s.x,s.y,s.z]
+        if not all(map(math.isfinite,row)) or min(row[7:])<=0:
+            raise ValueError('Invalid native body transform')
+        values.append(row)
+    return values

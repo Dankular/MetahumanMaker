@@ -38,6 +38,11 @@ def attach(fit, reports, *, unavailable=None):
         _require(fit[section]['dna']==parent,'Mismatched source '+section)
     version = fit['materials']['version']
     for name,row in reports.items():
+        if name=='fresh':
+            _require(row['status']=='verified' and not row['selected'] and row['identical'] and
+                     bool(re.fullmatch('[a-f0-9]{64}',row['dna'])) and row['dna']!=child,
+                     'Unverified fresh identity')
+            continue
         if name=='clean':
             _require(row['status']=='verified' and row['identical'] and row['files']>0 and
                      not row['selected'] and bool(re.fullmatch('[a-f0-9]{64}',row['dna'])),
@@ -45,6 +50,9 @@ def attach(fit, reports, *, unavailable=None):
             continue
         data = row['state'] if name=='viewport' else row
         _require(data['dna']==child and data['version']==version,'Unrelated or stale '+name)
+        if name=='selected_views':
+            fingerprint=_digest(json.dumps(fit.get('view_choices',{}),sort_keys=True,allow_nan=False).encode())
+            _require(row['choices']==fingerprint and 'primary' in row['readback'], 'Outdated view receipts')
         if name=='viewport':
             _require(not row['isolated_shader'] and bool(row['streams']),'Missing editor streams')
         if name in ('registration','constrained'):
@@ -67,6 +75,8 @@ def evaluate(fit):
     """Report the furthest demonstrated step and keep the original evidence by path."""
     items = {}
     active = set(_value(fit,'render/mounted') or ())
+    reviewed = set(_value(fit,'render/reviewed') or ())
+    seen = 'evidence/selected_views/readback/'
     grooms = _value(fit,'render/grooms') or {}
     pending = fit.get('pending',{})
     held = pending.get('features',{})
@@ -96,14 +106,16 @@ def evaluate(fit):
         return [name+'.'+s for s in 'LR']
 
     sides = 'correctives/side_projections/'
-    eyes = ['materials/optics/eyes','evidence/eye_checks','evidence/reflections']
+    eyes = ['materials/optics/eyes','evidence/eye_checks','evidence/reflections','evidence/film',
+            'evidence/film_support','evidence/eye_alignment',seen+'primary/optics']
     skin = 'materials/skin/'
     add(1,'Throat and fold','Inspect the oblique fold and fixed-camera throat trials',
-        sources=[sides+'oblique',sides+'profile','evidence/profile','evidence/constrained','evidence/registered_throat'])
+        sources=[sides+'oblique',sides+'profile','evidence/profile','evidence/constrained','evidence/registered_throat',seen+'profile'])
     add(2,'Jaw and chin','Check the held-out neck rows and both jaw contours',
-        sources=[sides+'profile','evidence/registration','evidence/constrained'],missing=features('chin','jaw'))
+        sources=[sides+'profile','evidence/registration','evidence/constrained','evidence/registered_throat',seen+'profile'],missing=features('chin','jaw'))
     add(3,'Brow tails','Check each tail against the protected inner brow and lid',
-        sources=['correctives/registered','evidence/brow','evidence/combined_brow','evidence/eye_checks'],missing=features('brow'))
+        sources=['correctives/registered','evidence/brow','evidence/combined_brow','evidence/eye_checks',
+                 seen+'primary/strands'],live='brow' in reviewed,missing=features('brow'))
     add(4,'Bent normals','Compare pore and crease response against repeated lights',
         sources=[skin+'coverage','evidence/visibility'],mounted=['bent'])
     add(5,'Thickness and curvature','Compare front and back scattering with the uniform control',
@@ -111,38 +123,44 @@ def evaluate(fit):
     add(6,'Directional roughness','Check directional highlights during smile and release',
         sources=[skin+'strain','evidence/transport'])
     add(7,'Lip shading','Inspect closed, parted and smiling lip borders',
-        sources=[skin+'wet_line','evidence/transport'],mounted=['lip_wet','lip_dry'])
+        sources=[skin+'wet_line','evidence/transport','evidence/lip',seen+'support/makeup'],mounted=['lip_wet','lip_dry'])
     add(8,'Texture residency','Compare matched native page, seam and GPU measurements',
         sources=['evidence/streaming_checks','evidence/viewport'])
     add(9,'Iris relief','Verify parallax and shadows during light and gaze sweeps',
         sources=eyes,mounted=pair('iris_normal'),missing=optics('iris','pupil','gaze'))
     add(10,'Cornea and iris','Check glints on each smooth cornea against iris fibres',
-        sources=eyes,missing=optics('glint'))
+        sources=eyes,live='eyes' in reviewed and 'iris' in reviewed,missing=optics('glint'))
     add(11,'Tear film','Check wet edges through a complete blink',
         sources=eyes+['evidence/lid1','evidence/lid1x'],mounted=pair('wet'),missing=optics('tear'))
     add(12,'Inner eye corners','Inspect vessel scale and lid contact on both sides',
         sources=eyes,mounted=pair('vessel'),missing=optics('visibility','tear'))
     add(13,'Strain and pores','Compare actual pore and follicle travel with strand roots',
-        sources=[skin+'strain','strain/regions'],
-        scope='source rig' if _value(fit,'strain/source')==fit['parent'] else 'fit')
+        sources=[skin+'strain','strain/regions','evidence/motion','evidence/motion_response',seen+'primary/motion'],
+        live='motion' in reviewed,
+        scope='source rig' if not _value(fit,'evidence/motion') and _value(fit,'strain/source')==fit['parent'] else 'fit')
     add(14,'Neural material','Inspect held-out clips and matched GPU cost before replacement',
         sources=['runtime/decoder','evidence/streaming_checks/decoder'],scope='source rig')
     add(15,'Iris capture','Check each refracted arc and pupil against the original view',
         sources=eyes,missing=optics('pupil','glint','gaze'))
     add(16,'Groom and iris','Check pitch, forehead coverage and the cheek mark',
-        sources=['render/grooms','render/makeup','evidence/eye_checks','evidence/brow'])
+        sources=['render/grooms','render/makeup','evidence/eye_checks','evidence/brow','evidence/eye_alignment'],
+        live={'iris','brow'}<=reviewed)
     add(17,'Cross-view face','Verify cheeks, lid edges, nose and lip corners separately',
-        sources=['correctives/fit/views','evidence/cheek','evidence/lid1','evidence/lid1x','evidence/visibility'],
-        missing=features('corner','nose','cheek'))
+        sources=['correctives/fit/views','evidence/cheek','evidence/lid1','evidence/lid1x','evidence/visibility',
+                 'evidence/eye_alignment','evidence/lip','evidence/selected_views'],
+        live='cheek' in reviewed,missing=features('corner','nose','cheek'))
     add(18,'Runtime anatomy','Test live contacts, LOD transitions and isolated cost',
         sources=['anatomy/contacts','anatomy/simulation','evidence/viewport'],scope='source rig')
     add(19,'Shoulder view','Confirm a clear lower nose edge and a registered shoulder',
-        sources=['correctives/registered','runtime/body/views','evidence/eye_checks'],
+        sources=['correctives/registered','runtime/body/views','evidence/eye_checks','evidence/calibration',
+                 'evidence/protected_camera','evidence/bounce','evidence/combined_bounce',
+                 'evidence/film_support','evidence/balanced_bounce',seen+'support'],
         missing=features('tip')+optics('pupil'))
     add(20,'Clean rebuild','Recheck a clean stock-to-render transfer with both original views',
-        sources=['evidence/clean'],scope='fresh identity')
+        sources=['evidence/clean','evidence/fresh'],scope='fresh identity')
     add(21,'Body and clothing','Check each pose, camera and garment clearance',
-        sources=['runtime/body'],scope='source rig')
+        sources=['runtime/body','evidence/hands','evidence/body_sweep','render/assembly'],
+        live=bool(_value(fit,'render/assembly')),scope='fit' if _value(fit,'render/assembly') else 'source rig')
     for num,name,test in (
         (22,'Alar shadow','Recheck the lower nose edge, low lid and iris independently'),
         (23,'Smile and lip seal','Verify the upper lip is fixed while both corners rise'),
@@ -150,7 +168,7 @@ def evaluate(fit):
         (25,'Nose bridge','Verify a stable bridge interval with tip fixed')):
         add(num,name,test,sources=['regressions/items/L%02d'%num],scope='regression fixture')
     add(26,'Internal contacts','Test adjacent muscles and organs through continuous motion',
-        sources=['anatomy/contacts','anatomy/partition_candidates','anatomy/articulation'],scope='source rig')
+        sources=['anatomy/contacts','anatomy/partition_candidates','anatomy/articulation','evidence/hands'],scope='source rig')
     add(27,'Chaos Flesh','Check gravity, moving poses and substeps before surface coupling',
         sources=['anatomy/simulation','anatomy/partition_candidates'],scope='source rig')
     add(28,'ML Deformer','Require paired animations and full-surface simulation targets',

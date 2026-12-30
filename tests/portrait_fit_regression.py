@@ -12,6 +12,7 @@ import portrait_fit as fit
 import portrait_fit_surface as surface
 import portrait_profile as profile
 import portrait_appearance as appearance
+import portrait_support as support
 
 
 def camera():
@@ -31,6 +32,138 @@ def receipt(v):
 def paired():
     return dict(reference=[0.,0.],control=[4.,5.],repeat=[4.1,5.1],
                 candidate=[2.,3.],again=[2.1,3.1])
+
+
+class SupportLighting(unittest.TestCase):
+    def fixture(self):
+        view = dict(role="support")
+        row = dict(view=view, raw={"lid":.22}, trial={"eye_optics":{"Iris Global Saturation":1.12}})
+        scene = support.Session(row,"stage","child","v",{},[])
+        b = dict(row=support.stamp(row), camera=support.stamp(view), stage="stage",
+                 dna="child", fields="v", index=1, side="L", pose=support.stamp([row["raw"],{}]),
+                 lips=dict(lips=.9), reduced=dict(lips=.88), trial_only=True,
+                 light=dict(position=[2,2,2],intensity=2.,specular=0),
+                 gains=[.85,1.3,1.6], layers=dict(lip=.72),reduced_layers=dict(lip=.704))
+        trial = dict(binding=b,token=support.stamp(b))
+        anchors = ("control","repeat","raw","restored")
+        tags = ("control","repeat","candidate","again","raw","restored","reduced","confirm")
+        labels = ["balanced_bounce_"+k for k in tags]
+        frames = {name:support.stamp(name) for name in labels}
+        zones=("cheekL","underEyeL","cheekR","underEyeR","nose","upperLip","lowerLip")
+        display={zone:dict(reference=[100.,80.,60.],observed=True) for zone in zones}
+        samples,masks={},{}
+        for anchor in anchors:
+            shots=[{} for _ in labels]
+            masks[anchor]={}
+            for zone in zones:
+                rgb=[[110.,90.,70.],[110.,90.,70.],[104.,84.,64.],[104.,84.,64.],
+                     [115.,95.,75.],[115.,95.,75.],[103.,83.,63.],[103.,83.,63.]]
+                if zone=="upperLip":
+                    rgb[2][0]=rgb[3][0]=112.
+                if zone=="underEyeR" and anchor=="repeat":
+                    rgb[4][0]=110.
+                    rgb[5][0]=rgb[6][0]=rgb[7][0]=111.
+                for shot,color in zip(shots,rgb):
+                    shot[zone]=dict(rgb=color,highlight=0.,fine_rms=1.)
+                if "Lip" not in zone:
+                    masks[anchor][zone]=dict(observed=True,reference=display[zone]["reference"],
+                                             native_pixels=100,native_total=100,rgb=rgb)
+            samples[anchor]=shots
+        options={}
+        for name,ids in [("retained",(0,1,2,3,4,5)),("reduced",(0,1,6,7,4,5))]:
+            item=support.measure(trial,display,samples,ids,skin=masks)
+            item.update(controls=b["lips" if name=="retained" else "reduced"],
+                        exposure_order=[labels[j] for j in ids])
+            options[name]=item
+        report=dict(trial,frames=frames,options=options,native_verified=True,
+                    locked_except_lights_and_lips=True,applied=False,restored=True,
+                    passed_numeric=False,eligible=None)
+        pairs=[["balanced_bounce_raw","balanced_bounce_restored"],
+               ["bounce_control","bounce_repeat"],["support_control","support_repeat"]]
+        names=set(options["reduced"]["exposure_order"]) | {k for pair in pairs for k in pair}
+        high={pair[1] for pair in pairs} | {labels[6],labels[7]}
+        q={name:dict(count=100,quartiles=[105.,111. if name in high else 110.,118.]) for name in names}
+        report["independent_repeats"]=dict(region="underEyeR",channel="R",pairs=pairs,
+            frames={k:frames.get(k,support.stamp(k)) for k in names},
+            receipts={k:support.stamp("receipt"+k) for k in names},
+            anchors={"repeat":dict(rect=[0,0,10,10],samples=q)},
+            cosmetic_hits={k:dict(pixels=100,hits=100,affected=0) for k in pairs[2]})
+        return report, scene
+
+    def test_strict_veto_and_explicit_review_are_separate(self):
+        report,_=self.fixture()
+        self.assertIsNone(support.lighting_choice(report))
+        choice=support.lighting_choice(report,reviewed_token=report["token"])
+        self.assertFalse(choice["numeric_acceptance"])
+        self.assertEqual(choice["name"],"reduced")
+        self.assertEqual(len(choice["strict_holds"]),2)
+        self.assertEqual(len(choice["reviewed_frames"]),3)
+        with self.assertRaises(ValueError):
+            support.lighting_choice(report,reviewed_token="other")
+
+    def test_every_registered_repeat_must_cross_the_same_midpoint(self):
+        report,_=self.fixture()
+        for change in ("boundary","coverage","cosmetics"):
+            witness=deepcopy(report["independent_repeats"])
+            station=witness["anchors"]["repeat"]["samples"]["support_repeat"]
+            if change=="boundary":
+                station["quartiles"][1]=110.
+            elif change=="coverage":
+                station["count"]-=1
+            else:
+                witness["cosmetic_hits"]["support_control"]["affected"]=1
+            self.assertFalse(support.check_repeat_gate(dict(report,independent_repeats=witness)))
+
+    def test_signed_review_cannot_hide_a_second_defect(self):
+        report,_=self.fixture()
+        patch=report["options"]["reduced"]["stations"]["control"]["nose"]
+        patch["rgb"][2][0]=patch["rgb"][3][0]=130.
+        patch["channels"]["R"]=support.compare_codes([10,10,30,30])
+        patch["vs_original"]["R"]=support.compare_codes([15,15,30,30])
+        with self.assertRaises(ValueError):
+            support.lighting_choice(report,reviewed_token=report["token"])
+
+    def test_reviewed_iris_is_the_only_allowed_row_change(self):
+        report,scene=self.fixture()
+        b=report["binding"]
+        key="Iris Global Saturation"
+        scene.iris=dict(variable=key,dna="child",version="v",proof=support.stamp("iris"),
+                        original=1.120000004,value=1.21)
+        scene.row["trial"]["eye_optics"][key]=1.21
+        prior=deepcopy(scene.row)
+        self.assertTrue(support.verified_row(scene,b))
+        self.assertEqual(prior,scene.row)
+        scene.row["raw"]["lid"]+=.01
+        self.assertFalse(support.verified_row(scene,b))
+        scene.row=deepcopy(prior)
+        scene.iris["version"]="earlier"
+        self.assertFalse(support.verified_row(scene,b))
+
+    def test_camera_and_lamp_rollback_after_rejected_intensity(self):
+        from types import SimpleNamespace
+        report,scene=self.fixture()
+        lamp=SimpleNamespace(intensity=2.,color=SimpleNamespace(r=1.,g=1.,b=1.))
+        lamp.set_light_color=lambda v,srgb:setattr(lamp,"color",v)
+        lamp.set_intensity=lambda v:setattr(lamp,"intensity",2. if v==2. else .01)
+        lamp.get_light_color=lambda:lamp.color
+        lamp.is_visible=lambda:True
+        lamp.get_editor_property=lambda key:0.
+        scene.lamps.append(SimpleNamespace(get_actor_label=lambda:"Portrait diffuse bounce",
+                                           get_component_by_class=lambda cls:lamp))
+        ue=SimpleNamespace(LinearColor=lambda r,g,b,a:SimpleNamespace(r=r,g=g,b=b),RectLightComponent=None)
+        original=deepcopy(scene.row)
+        weights=[]
+        def adjust(controls):
+            weights.append(controls)
+            return report["binding"]["layers" if controls["lips"]==.9 else "reduced_layers"]
+        choice=support.lighting_choice(report,reviewed_token=report["token"])
+        with self.assertRaises(ValueError):
+            support.preview_lighting(ue,scene,choice,report,adjust)
+        self.assertEqual(scene.lease,{})
+        self.assertEqual(scene.row,original)
+        self.assertEqual(lamp.intensity,2.)
+        self.assertEqual((lamp.color.r,lamp.color.g,lamp.color.b),(1.,1.,1.))
+        self.assertEqual(weights,[dict(lips=.88),dict(lips=.9)])
 
 
 class RegisteredPigment(unittest.TestCase):

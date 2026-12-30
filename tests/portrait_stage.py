@@ -23,6 +23,38 @@ def digest(row):
 
 
 class FitStage(unittest.TestCase):
+    def test_eye_pose_and_liner_need_two_independent_responses(self):
+        row=dict(dna='child',view=dict(role='primary'),joint_offsets={},raw=dict(eyeUpperLidUpL=.5,eyeLookLeftR=.25))
+        candidate=dict(eyeUpperLidUpL=.4,eyeLookLeftR=.28)
+        channels={'eye specular':.58,'eye radius':3.}
+        test=dict(inputs=dict(raw=candidate,liner=.5),
+                  L=dict(closer=['gap'],further=[],unresolved=['edge']),
+                  R=dict(closer=['gaze'],further=[],unresolved=[]))
+        base=dict(dna='child',version='maps')
+        review=dict(keep=True,report='1'*64,film='2'*64,film_support='3'*64,test='candidate')
+        evidence=dict(eye_alignment=dict(**base,sha256=review['report'],checks=dict(candidate=test),
+                                         camera=digest(row['view'])))
+        for k,setting in [('film','optical'),('film_support','settings')]:
+            evidence[k]=dict(**base,sha256=review[k],checks={s:dict(softspot={setting:channels}) for s in 'LR'})
+        fit=dict(dna='child',materials=dict(version='maps'),evidence=evidence)
+        optics=dict(lights={'Portrait eye reflection':dict(specular=.58,radius=3.)})
+        capture=dict(dna='child',label='e0_candidate_0',offsets={},camera=row['view'],optical=optics,
+                     makeup=dict(linerR=.36,linerL=.32),eye_pose=candidate,base=digest(dict(dna='child',raw=candidate)))
+        decision=pipeline.eye_choice(fit,row,review,capture)
+        self.assertEqual(decision['unresolved']['L'],['edge'])
+        pose=pipeline.reviewed_eyes(row,decision,'maps')
+        self.assertEqual(pose['raw'],candidate)
+        with self.assertRaises(ValueError):
+            pipeline.reviewed_eyes(pose,decision,'maps')
+        with self.assertRaises(ValueError):
+            pipeline.reviewed_eyes(dict(row,view=dict(role='support')),decision,'maps')
+        pipeline.verify_eyes(decision,capture['makeup'],optics)
+        with self.assertRaises(ValueError):
+            pipeline.verify_eyes(decision,dict(linerR=.35,linerL=.32),optics)
+        self.assertIsNone(pipeline.eye_choice(fit,row,dict(review,film='0'*64),capture))
+        test['R']['further']=['margin']
+        self.assertIsNone(pipeline.eye_choice(fit,row,review,capture))
+
     def test_iris_adjustment_requires_both_views_and_preserves_pose(self):
         key='Iris Global Saturation'
         info = dict(variable=key,original=1.2,value=1.,eyes={
@@ -424,6 +456,148 @@ class EyeReflectionTargets(unittest.TestCase):
         self.assertEqual(result([eye(.6),eye(.49)]),'hold')
         with self.assertRaises(ValueError):
             result([eye(.6)])
+
+
+class SignedMotion(unittest.TestCase):
+    def test_native_mouth_calibration(self):
+        from unreal_portrait import motion_profile,motion_weights
+        import copy
+        dna,version = 'b'*64,'c'*64
+        child = dict(dna=dna,materials=dict(version=version))
+        self.assertEqual(motion_profile(child),{})
+        self.assertEqual(motion_weights({'jawOpen':.5},{}),{})
+        side = dict(native=2,heldout=['0.375','0.625'])
+        row = dict(status='closer',before=.025,after=.018,release=0.)
+        checks = {k:{angle:dict(row) for angle in ('direct','angled')} for k in 'LR'}
+        motion = dict(dna=dna,version=version,source='d'*64,status='measured',
+                      calibrated=dict(L=1.1,R=1.08),coverage=dict(L=side,R=side),checks=checks)
+        child['evidence'] = dict(motion_response=motion)
+        profile = motion_profile(child)
+        for letter in 'LR':
+            keys = ('mouthCornerPull'+letter,'mouthDimple'+letter,'pullDimple'+letter)
+            for t in (0.,.25,.375,.5,.625,.75,1.):
+                raw = {keys[0]:.48*t,keys[1]:.38*t,'eyeBlinkL':.5,'jawOpen':.2}
+                result = motion_weights(raw,profile)
+                if .25<t<.75:
+                    self.assertEqual(set(result),set(keys))
+                    for value in result.values():
+                        self.assertAlmostEqual(value,1.+(1. if t==.5 else .5)*(profile['gains'][letter]-1.))
+                else:
+                    self.assertEqual(result,{})
+            self.assertEqual(motion_weights({keys[0]:.24},profile),{})
+        self.assertEqual(len(motion_weights(dict(mouthCornerPullL=.24,mouthDimpleL=.19,
+            mouthCornerPullR=.24,mouthDimpleR=.19),profile)),6)
+        with self.assertRaises(ValueError):
+            motion_profile(dict(child,dna='a'*64))
+        for invalid in (dict(release=.1),dict(before=.01),dict(after=float('nan')),dict(status='hold')):
+            source = copy.deepcopy(child)
+            source['evidence']['motion_response']['checks']['L']['angled'].update(invalid)
+            with self.assertRaises(ValueError):
+                motion_profile(source)
+        with self.assertRaises(ValueError):
+            motion_weights({'mouthDimpleR':float('nan')},profile)
+        with self.assertRaises(ValueError):
+            motion_weights({},dict(profile,gains={'L':1.2}))
+
+    def test_shear_directions_mirror_and_return(self):
+        import portrait_motion as motion
+        rng = np.random.default_rng(101)
+        mask = np.ones((64,64),bool)
+        for side in (-1.,1.):
+            major = np.array([1.,side])/np.sqrt(2.)
+            minor = np.array([-side,1.])/np.sqrt(2.)
+            tensor = np.zeros(mask.shape+(3,))
+            tensor[...,2] = .12*side
+            start = rng.normal(size=mask.shape+(2,))
+            change = .13*((start@minor)[...,None]*minor-(start@major)[...,None]*major)
+            raw = change*[-1.,1.]
+            encoded = start*[-1.,1.]
+            fixed = motion.slopes(raw)
+            actual = dict(change=fixed,repeat=fixed,release=np.zeros_like(fixed))
+            seen = motion.review(motion.slopes(encoded),fixed,1.07*fixed,tensor,mask,actual)
+            wrong = motion.fixture(encoded,raw,change,tensor,mask)
+            for name in ('stretch','compression'):
+                self.assertFalse(wrong[name]['expected']['applied'])
+                self.assertEqual(seen['principal'][name]['status'],'supported')
+                self.assertEqual(motion.paired(seen,seen)[name]['status'],'under')
+            actual['release'] = fixed
+            bad = motion.review(motion.slopes(encoded),fixed,fixed,tensor,mask,actual)
+            self.assertEqual(bad['registration']['status'],'hold')
+            self.assertEqual(motion.paired(seen,bad)['stretch']['status'],'hold')
+            actual.update(change=np.roll(fixed,1,axis=0),repeat=np.roll(fixed,1,axis=0),
+                          release=np.zeros_like(fixed))
+            bad = motion.review(motion.slopes(encoded),fixed,fixed,tensor,mask,actual)
+            self.assertEqual(bad['registration']['status'],'hold')
+
+
+class EyeAlignment(unittest.TestCase):
+    def test_signed_wing_uses_own_camera_and_protects_lid_root(self):
+        import portrait_wing as worker
+        record = dict(status='measured',canthus_midpoint=[500.,500.],down=[0.,1.],width_px=200.)
+        x = np.arange(1024, dtype='f4')+.5
+        source = np.zeros((1024,1024,3),dtype='f4')
+        source[480:490,590:660] = [-.52,-.30,-.18]
+        neutral = np.full_like(source,[.60,.36,.25])
+        projected = np.empty((1024,1024,2),dtype='f4')
+        projected[...,0],projected[...,1] = x,x[:,None]
+
+        def observed(heights,widths):
+            return dict(wing={str(k):dict(height_px=h,width_px=w,black=20.,skin=150.)
+                             for k,h,w in zip((104,110,115,119,122),heights,widths,strict=True)})
+        photo = observed([13,9,12,16,19],[38,27,22,17,14])
+        base = observed([15,17,15,12,10],[22,14,10,7,5])
+        sweep = observed([15,19,17,15,13],[22,15,11,8,6])
+        plan = worker.plan(record,'L',photo,[base]*2,[sweep]*2,[base]*2)
+        self.assertLess(plan['stations']['110']['height'],17.)
+        self.assertGreater(plan['stations']['122']['height'],10.)
+        curves={'outerL':np.array([[600,485],[601,490]])}
+        result,coverage = worker.field(source,neutral,projected,curves,record,plan)
+        self.assertTrue(coverage['unchanged_root'])
+        self.assertTrue(np.array_equal(result[:,:602],source[:,:602]))
+        self.assertGreater(coverage['changed_texels'],100)
+        self.assertTrue(np.all(result<=0.))
+        self.assertTrue(np.all(result+neutral>=0.))
+        with self.assertRaises(ValueError):
+            worker.plan(record,'R',dict(wing={}),[base]*2,[sweep]*2,[base]*2)
+        with self.assertRaises(ValueError):
+            worker.plan(record,'L',photo,[base]*2,[base]*2,[base]*2)
+        with self.assertRaises(ValueError):
+            worker.field(source,neutral,projected+500.,curves,record,plan)
+
+    def test_sensor_scale_pupil_edges_liner_and_missing_evidence(self):
+        import portrait_eye_alignment as worker
+        record = dict(status="measured",canthus_midpoint=[328.,320.],
+                      pupil=dict(gate=[356.,320.]),down=[0.,1.],width_px=200.,radius_px=46.)
+
+        def image(scale, offset, delta, gap, paint=10):
+            y,x = (np.indices((640//scale,)*2)+.5)*scale+offset
+            rgb = np.full(y.shape+(3,),[201,140,130],np.uint8)
+            rgb[(x>224)&(x<430)&(y>320-gap)&(y<355)] = [180,176,168]
+            rgb[(x>224)&(x<430)&(y<=320-gap)&(y>300-gap)] = paint
+            d = np.hypot(x-356-delta,y-320)
+            rgb[d<46] = [92,65,41]
+            rgb[d<10] = 4
+            return worker.measure(rgb,record,'L',scale=scale,shift=(offset,offset))
+
+        target = image(2,7,0,45)
+        old = image(1,0,5,55)
+        new = image(1,0,1,46)
+        self.assertAlmostEqual(target['pupil']['center'][0],356.,delta=.6)
+        for key,x in (('left',310.),('right',402.)):
+            self.assertAlmostEqual(target['edges'][key]['x_px'],x,delta=2.)
+        review = worker.response(target,[old,old],[new,new],[old,old],scale=2)
+        self.assertEqual(review['pupil_x']['status'],'closer')
+        self.assertEqual(review['limbus_left']['status'],'closer')
+        self.assertEqual(review['margin.31.top']['status'],'closer')
+        self.assertEqual(review['margin.31.lower']['status'],'hold')
+        unstable = worker.response(target,[old,old],[new,new],[old,new],scale=2)
+        self.assertEqual(unstable['pupil_x']['status'],'hold')
+        blank = worker.measure(np.zeros((640,640,3),np.uint8),record,'L')
+        self.assertNotEqual(blank['pupil']['status'],'resolved')
+        absent = worker.response(target,[old,old],[new,blank],[old,old],scale=2)
+        self.assertEqual(absent['limbus_left']['status'],'unresolved')
+        with self.assertRaises(ValueError):
+            worker.measure(np.zeros((64,64,3),np.uint8),record,'L')
 
 
 if __name__ == '__main__':

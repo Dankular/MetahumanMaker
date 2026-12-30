@@ -44,6 +44,80 @@ VECTORS = {
 CONTROLS = frozenset(k for table in (SCALARS, VECTORS) for row in table.values() for k in row)
 
 
+def _motion_hash(value):
+    return isinstance(value,str) and len(value)==64 and all(c in '0123456789abcdef' for c in value)
+
+
+def _motion_number(value):
+    return type(value) in (float,int) and math.isfinite(value)
+
+
+def _motion_gains(values):
+    if not isinstance(values,dict) or set(values)-{'L','R'}:
+        raise ValueError('Unknown cheek motion control')
+    if any(not _motion_number(v) or not .9<=v<=1.1 for v in values.values()):
+        raise ValueError('Unsafe smile gain')
+    return values.copy()
+
+
+def motion_profile(fit):
+    """Read only measured, reversible responses for this exact child and skin.
+
+    An absent or unresolved calibration leaves the normal and roughness
+    drivers at their authored response. Never promote a parent measurement.
+    """
+    response = fit.get('evidence',{}).get('motion_response')
+    if not response or response.get('status')!='measured' or not response.get('calibrated'):
+        return {}
+    dna = fit.get('dna')
+    version = fit.get('materials',{}).get('version')
+    if (not all(_motion_hash(v) for v in (dna,version,response.get('source')))
+            or response.get('dna')!=dna or response.get('version')!=version):
+        raise ValueError('Motion evidence belongs to another DNA or surface')
+    gains = _motion_gains(response['calibrated'])
+    for side in gains:
+        support = response.get('coverage',{}).get(side,{})
+        tests = response.get('checks',{}).get(side,{})
+        if (support.get('native')!=2 or set(support.get('heldout',()))!={'0.375','0.625'}
+                or set(tests)!={'direct','angled'}):
+            raise ValueError('Incomplete smile coverage')
+        for test in tests.values():
+            before,after = test.get('before'),test.get('after')
+            if (test.get('status')!='closer' or not _motion_number(test.get('release'))
+                    or test['release']!=0. or not _motion_number(before)
+                    or not _motion_number(after) or not 0.<=after<before):
+                raise ValueError('Unconfirmed or irreversible smile response')
+    return dict(dna=dna,version=version,gains=gains)
+
+
+def motion_weights(raw,profile):
+    """Multipliers for the existing pull, dimple and paired residual on each cheek.
+
+    The calibrated pose is half of 0.48 pull plus 0.38 dimple. A compact
+    smooth envelope vanishes at quarter and three-quarter amplitude and
+    when the two controls separate. It never writes animation channels.
+    """
+    if not profile:
+        return {}
+    if not all(_motion_hash(profile.get(k)) for k in ('dna','version')):
+        raise ValueError('Missing motion identity')
+    def bell(delta,span):
+        x = max(0.,1.-abs(delta)/span)
+        return x*x*(3.-2.*x)
+    weights = {}
+    for side,gain in _motion_gains(profile.get('gains')).items():
+        pull,dimple = 'mouthCornerPull'+side,'mouthDimple'+side
+        x,y = raw.get(pull,0.),raw.get(dimple,0.)
+        if not all(_motion_number(v) and 0.<=v<=1. for v in (x,y)):
+            raise ValueError('Invalid smile controls')
+        x,y = x/.48,y/.38
+        blend = bell(min(x,y)-.5,.25)*bell(x-y,.12)
+        if blend>1.e-6 and gain!=1.:
+            for name in (pull,dimple,'pullDimple'+side):
+                weights[name] = 1.+blend*(gain-1.)
+    return weights
+
+
 def validate(values):
     if not isinstance(values, dict) or set(values) - CONTROLS:
         raise ValueError('Unknown portrait material control')
