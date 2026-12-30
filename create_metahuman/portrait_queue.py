@@ -36,6 +36,12 @@ def attach(fit, reports, *, unavailable=None):
              'Mismatched geometry or material identity')
     for section in ('runtime','anatomy'):
         _require(fit[section]['dna']==parent,'Mismatched source '+section)
+    trials = _value(fit,'regressions/trials')
+    if trials:
+        _require(trials['dna']==fit['regressions']['dna'] and trials['selected'] is False
+                 and not any(v['selected'] for v in trials['items'].values())
+                 and set(trials['items'])=={'L22','L23','L24','L25'}
+                 and bool(re.fullmatch('[a-f0-9]{64}',trials['proof'])),'Unrelated or applied regression trial')
     version = fit['materials']['version']
     for name,row in reports.items():
         if name=='fresh':
@@ -53,6 +59,14 @@ def attach(fit, reports, *, unavailable=None):
         if name=='selected_views':
             fingerprint=_digest(json.dumps(fit.get('view_choices',{}),sort_keys=True,allow_nan=False).encode())
             _require(row['choices']==fingerprint and 'primary' in row['readback'], 'Outdated view receipts')
+        if name=='mounted_views':
+            _require(row['assembly']==_digest(json.dumps(reports['standing']['assembly'],sort_keys=True,allow_nan=False).encode())
+                     and row['source']==_digest(json.dumps(reports['selected_views'],sort_keys=True,allow_nan=False).encode())
+                     and row['choices']==reports['selected_views']['choices'],'Changed assembled camera conditions')
+        if name=='aligned_checks':
+            _require(row['registration']==_digest(json.dumps(reports['mounted_views'],sort_keys=True,allow_nan=False).encode())
+                     and row['assembly']==reports['mounted_views']['assembly']
+                     and row['views'].keys()==reports['mounted_views']['views'].keys(),'Misregistered camera checks')
         if name=='viewport':
             _require(not row['isolated_shader'] and bool(row['streams']),'Missing editor streams')
         if name in ('registration','constrained'):
@@ -106,8 +120,9 @@ def evaluate(fit):
         return [name+'.'+s for s in 'LR']
 
     sides = 'correctives/side_projections/'
+    mounted = ['evidence/mounted_views','evidence/aligned_checks']
     eyes = ['materials/optics/eyes','evidence/eye_checks','evidence/reflections','evidence/film',
-            'evidence/film_support','evidence/eye_alignment',seen+'primary/optics']
+            'evidence/film_support','evidence/eye_alignment','evidence/eye_cycle','evidence/eye_macro',seen+'primary/optics']
     skin = 'materials/skin/'
     add(1,'Throat and fold','Inspect the oblique fold and fixed-camera throat trials',
         sources=[sides+'oblique',sides+'profile','evidence/profile','evidence/constrained','evidence/registered_throat',seen+'profile'])
@@ -147,26 +162,26 @@ def evaluate(fit):
         live={'iris','brow'}<=reviewed)
     add(17,'Cross-view face','Verify cheeks, lid edges, nose and lip corners separately',
         sources=['correctives/fit/views','evidence/cheek','evidence/lid1','evidence/lid1x','evidence/visibility',
-                 'evidence/eye_alignment','evidence/lip','evidence/selected_views'],
+                 'evidence/eye_alignment','evidence/lip','evidence/selected_views']+mounted,
         live='cheek' in reviewed,missing=features('corner','nose','cheek'))
     add(18,'Runtime anatomy','Test live contacts, LOD transitions and isolated cost',
         sources=['anatomy/contacts','anatomy/simulation','evidence/viewport'],scope='source rig')
     add(19,'Shoulder view','Confirm a clear lower nose edge and a registered shoulder',
         sources=['correctives/registered','runtime/body/views','evidence/eye_checks','evidence/calibration',
                  'evidence/protected_camera','evidence/bounce','evidence/combined_bounce',
-                 'evidence/film_support','evidence/balanced_bounce',seen+'support'],
+                 'evidence/film_support','evidence/balanced_bounce',seen+'support']+mounted,
         missing=features('tip')+optics('pupil'))
     add(20,'Clean rebuild','Recheck a clean stock-to-render transfer with both original views',
         sources=['evidence/clean','evidence/fresh','evidence/fresh/readback'],scope='fresh identity')
     add(21,'Body and clothing','Check each pose, camera and garment clearance',
-        sources=['runtime/body','evidence/hands','evidence/body_sweep','evidence/standing','evidence/collar_motion','evidence/mounted_pose','render/assembly'],
+        sources=['runtime/body','evidence/hands','evidence/body_sweep','evidence/standing','evidence/collar_motion','evidence/mounted_pose','render/assembly']+mounted,
         live=bool(_value(fit,'render/assembly')),scope='fit' if _value(fit,'render/assembly') else 'source rig')
     for num,name,test in (
         (22,'Alar shadow','Recheck the lower nose edge, low lid and iris independently'),
         (23,'Smile and lip seal','Verify the upper lip is fixed while both corners rise'),
         (24,'Lower locks','Measure strand tips separately from roots'),
         (25,'Nose bridge','Verify a stable bridge interval with tip fixed')):
-        add(num,name,test,sources=['regressions/items/L%02d'%num],scope='regression fixture')
+        add(num,name,test,sources=['regressions/items/L%02d'%num,'regressions/trials/items/L%02d'%num],scope='regression fixture')
     add(26,'Internal contacts','Test adjacent muscles and organs through continuous motion',
         sources=['anatomy/contacts','anatomy/partition_candidates','anatomy/articulation','evidence/hands','evidence/collar_motion'],scope='source rig')
     add(27,'Chaos Flesh','Check gravity, moving poses and substeps before surface coupling',

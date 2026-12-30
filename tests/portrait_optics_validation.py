@@ -11,6 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'create_metahuman'))
 import portrait_optics as op
 import portrait_optics_nodes as nodes
 import portrait_eye_cycle as cycle
+import portrait_eye_surface as surface
 
 
 class OpticalCycle(unittest.TestCase):
@@ -245,6 +246,76 @@ class Optics(unittest.TestCase):
             np.savez(path,L_iris_normal=np.zeros((80,80,3),dtype=np.float32))
             with self.assertRaises(ValueError):
                 nodes.normal_pixels(path,'L')
+
+
+class EyeSurfaceTests(unittest.TestCase):
+    def test_linear_vessels_preserve_packing_and_non_vascular_areas(self):
+        source = np.full((1024, 1024, 4), .4, dtype='f4')
+        source[..., 3] = .7
+        with self.assertRaises(ValueError):
+            surface.fine_vessels(source)
+        source[:, 256:259, 0] += .07
+        source[:, 380:383, 2] += .07
+        changed = surface.fine_vessels(source)
+        np.testing.assert_array_equal(changed[..., [0, 3]], source[..., [0, 3]])
+        np.testing.assert_array_equal(changed[:, 267:], source[:, 267:])
+        self.assertLess(float(changed[160, 257, 1]), .39)
+        self.assertGreaterEqual(float(changed[..., 1].min()), .368 - 1.e-6)
+        source[0, 0, 1] = np.nan
+        with self.assertRaises(ValueError):
+            surface.fine_vessels(source)
+
+    def setUp(self):
+        class Eye:
+            def __init__(self, side):
+                self.content = [side, False]
+
+            def get_texture_parameter_value(self, key):
+                if key != 'Sclera Basecolor':
+                    raise ValueError(key)
+                return self.content
+
+        self.eyes = {s:Eye(s) for s in 'LR'}
+        self.fields = dict(version='a'*64, source='b'*64, installed=['vessel.L','vessel.R'],
+                handles=[(m,'Sclera Basecolor',None,m.content) for m in self.eyes.values()])
+        self.calls = []
+        self.corrupt = False
+
+    def apply_pair(self, left, right, proof='c'*64):
+        def draw(target, texture, unused):
+            self.calls.append(texture)
+            target[:] = texture
+            if self.corrupt and texture == ('R',True):
+                target[1] = None
+
+        return surface.transition(self.fields, self.eyes, dict(L=left,R=right),
+                version='a'*64,manifest='b'*64,proof=proof,load=lambda s,f:(s,f),
+                draw=draw,readback=lambda s,t,f:t==[s,f])
+
+    def test_verified_eye_control_independent_and_reversible(self):
+        self.apply_pair(True, False)
+        self.apply_pair(True, False)
+        self.assertEqual(self.calls,[('L',True)])
+        self.assertEqual(self.fields['vessel_control']['enabled'],dict(L=True,R=False))
+        with self.assertRaises(ValueError):
+            self.apply_pair(False,True,proof='d'*64)
+        self.apply_pair(False,True)
+        self.assertEqual(self.calls[-2:],[('L',False),('R',True)])
+        self.apply_pair(False,False)
+        self.assertNotIn('vessel_control',self.fields)
+        self.assertEqual(self.calls[-1],('R',False))
+
+    def test_second_target_failure_rolls_both_back_and_rejects_foreign_data(self):
+        self.corrupt = True
+        with self.assertRaises(RuntimeError):
+            self.apply_pair(True,True)
+        self.assertEqual(self.calls[-2:],[('R',False),('L',False)])
+        self.assertNotIn('vessel_control',self.fields)
+        self.eyes['R'].content[1] = True
+        with self.assertRaises(RuntimeError):
+            self.apply_pair(True,False)
+        with self.assertRaises(ValueError):
+            self.apply_pair(1,False)
 
 
 if __name__=='__main__':

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'create_metahuman')
 import portrait_anatomy as anatomy
 import portrait_anatomy_articulation as hip
 import portrait_anatomy_transfer as transfer
+import portrait_anatomy_response as response
 import portrait_anatomy_constraints as support
 import portrait_anatomy_ue as stage
 
@@ -220,6 +221,45 @@ class Articulation(unittest.TestCase):
         self.assertFalse(row['sweeps'][1]['uncertified'])
         with self.assertRaises(ValueError):
             hip.check_hips(self.sides, fitted, **dict(kwargs, paths=[['start', 'one']]))
+
+
+class Response(unittest.TestCase):
+    def setUp(self):
+        x = np.arange(20, dtype=float)
+        p = np.zeros((20, 2, 3))
+        p[:, 0, 0] = .05 * np.cos(x)
+        p[:, 1, 0] = .07 * np.sin(x)
+        b = np.repeat(np.diag([1., 1., 1.03])[None], len(x), axis=0)
+        drives = response._drivers(p, b, 1. / 60.)
+        y = drives.copy()
+        y[1:] += .3 * drives[:-1]
+        self.clip = dict(world_cm=p, basis=b, local_mm=y)
+        self.args = dict(history=2, dt=1. / 60., regularization=1.e-7)
+
+    def test_streaming_is_causal_and_matches_affine_training(self):
+        model = response.fit([self.clip, self.clip], **self.args)
+        player = response.Player(model)
+        infer = lambda: np.stack([player.step(p, b) for p, b in zip(
+            self.clip['world_cm'], self.clip['basis'])])
+        first = infer()
+        np.testing.assert_allclose(first, self.clip['local_mm'], atol=1e-6)
+        report = response.assess(model, self.clip, regions={'a': [0], 'b': [1]}, motion=(4, 17))
+        self.assertEqual(report['regions']['a']['motion']['worse_frames'], [])
+        self.assertEqual(report['training_frames'], 40)
+        json.dumps(report, allow_nan=False)
+        player.reset()
+        self.clip['world_cm'][10:] += 1.
+        other = infer()
+        np.testing.assert_array_equal(first[:10], other[:10])
+        self.assertFalse(np.array_equal(first[10:], other[10:]))
+
+    def test_response_requires_finite_paired_points_and_separate_regions(self):
+        model = response.fit([self.clip], **self.args)
+        with self.assertRaises(ValueError):
+            response.assess(model, self.clip, regions={'a': [0, 1], 'b': [1]}, motion=(4, 17))
+        self.clip['basis'][0] = 0.
+        with self.assertRaises(ValueError):
+            response.fit([self.clip], **self.args)
 
 
 class Deformation(unittest.TestCase):

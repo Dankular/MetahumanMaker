@@ -23,6 +23,74 @@ def digest(row):
 
 
 class FitStage(unittest.TestCase):
+    def test_patch_registration_shows_motion_and_rejects_flat_areas(self):
+        import unreal_portrait_assembly as native
+        frame=np.zeros((100,200),np.uint8)
+        frame[:,:95]=np.random.default_rng(42).integers(0,200,(100,95),np.uint8)
+        test=np.roll(frame,(3,-2),axis=(0,1))
+        checks=native.patch_motion(frame,test,test,dict(eyes=(40,46),flat=(140,63),edge=(1,1)),radius=16,travel=9)
+        self.assertTrue(checks['eyes']['observed'])
+        self.assertAlmostEqual(checks['eyes']['first']['dx'],-2,delta=.03)
+        self.assertAlmostEqual(checks['eyes']['first']['dy'],3,delta=.03)
+        self.assertLess(checks['eyes']['noise']['shift_px'],.04)
+        self.assertFalse(checks['flat']['observed'])
+        self.assertFalse(checks['edge']['observed'])
+
+    def test_move_each_camera_without_changing_lens_or_pose(self):
+        import copy
+        import unreal_portrait_assembly as native
+        import portrait_support as support
+        vector = [0,-.25,.73]
+        positions = {'L':[3,8,161],'R':[-3,8,161]}
+        label='Portrait eye reflection'
+        def shift(p):
+            return [x+y for x,y in zip(p,vector)]
+        eyes = {s:dict(translation=p,rotation=[0.,0.,0.,1.]) for s,p in positions.items()}
+        second = {s:dict(translation=shift(p),rotation=[0.,0.,0.,1.]) for s,p in positions.items()}
+        base = dict(pose='raw',optics=eyes,lights={label:dict(position=[20,71,146])})
+        assembly = dict(matched=92,dna='d',version='v',max_weld_mm=.0001)
+        source = dict(choices=digest({}),dna='d',version='v',readback=dict(primary=base))
+        camera = dict(role='primary',at=[34,76,148],focal=1450)
+        lamps = {label:dict(position=shift([20,71,146]))}
+        capture = dict(pose='raw',body='still',optics=second,camera=camera,lights=lamps)
+        pair = dict(control=capture,repeat=copy.deepcopy(capture))
+        proof = dict(source=digest(source),choices=digest({}),views=dict(primary=pair),assembly=assembly)
+        def align(d):
+            return native.bind_views(source,d,assembly,choices={},shift_cm=vector)
+        out = align(proof)
+        station = out['views']['primary']
+        np.testing.assert_allclose(station['at'],shift(camera['at']),atol=1.e-10)
+        self.assertEqual(station['source'],digest(camera))
+        self.assertEqual(camera['at'],[34,76,148])
+        # Moving one eye or changing a lamp is not camera motion.
+        for change in ('pose','gaze','eye','lamp'):
+            bad = copy.deepcopy(proof)
+            for row in bad['views']['primary'].values():
+                if change=='pose': row['pose']='new'
+                if change=='gaze': row['optics']['R']['rotation'][1]=.003
+                if change=='eye': row['optics']['R']['translation'][1]+=.15
+                if change=='lamp': row['lights'][label]['position'][2]-=.15
+            with self.assertRaises(ValueError):
+                align(bad)
+        bad = copy.deepcopy(proof)
+        bad['views']['primary']['repeat']['camera']['focal']+=1
+        with self.assertRaises(ValueError):
+            align(bad)
+        # Keep the original nose-mount tolerance when rebasing the support key.
+        p,q=[50,82,143],[54,25,123]
+        binding=dict(camera='c',pose='b',light=dict(position=q),
+                     panel=dict(centre=[0,12,153],original=dict(position=p),candidate=dict(position=[51,82,143])))
+        mount=dict(source='c',body='b',relative={'Portrait diffuse bounce':q,'Portrait soft key':p},
+                   shift_cm=vector)
+        with self.assertRaises(ValueError):
+            support.mounted_panel(binding,shift(q))
+        rebased=support.mounted_panel(binding,shift(q),mount=mount)
+        np.testing.assert_allclose(rebased['original']['position'],shift(p))
+        with self.assertRaises(ValueError):
+            support.mounted_panel(binding,shift([54,25,123.01]),mount=mount)
+        with self.assertRaises(ValueError):
+            support.mounted_panel(binding,shift(q),mount=dict(mount,body='other'))
+
     def test_eye_pose_and_liner_need_two_independent_responses(self):
         row=dict(dna='child',view=dict(role='primary'),joint_offsets={},raw=dict(eyeUpperLidUpL=.5,eyeLookLeftR=.25))
         candidate=dict(eyeUpperLidUpL=.4,eyeLookLeftR=.28)

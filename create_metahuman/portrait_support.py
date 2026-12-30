@@ -29,6 +29,7 @@ class Session:
     lamps: list
     iris: dict | None = None
     lease: dict = state_field(default_factory=dict)
+    mount: dict | None = None
 
 
 def verified_row(session, b):
@@ -245,7 +246,7 @@ def key_match(actual, expected):
     )
 
 
-def mounted_panel(b, position):
+def mounted_panel(b, position, *, mount=None):
     """Rebase on the live nose mount, keeping both calibrated vectors fixed.
 
     Both transient rectangles attach to the same nose-tip frame. The native
@@ -253,7 +254,14 @@ def mounted_panel(b, position):
     single matched series remains forbidden.
     """
     offset = [v - w for v, w in zip(position, b["light"]["position"])]
-    if len(offset) != 3 or not math.hypot(*offset) <= 0.001:
+    nominal = [0.0, 0.0, 0.0]
+    if mount is not None:
+        if (mount['source'] != b['camera'] or mount['body'] != b['pose']
+                or mount['relative'].get(_BOUNCE) != b['light']['position']
+                or mount['relative'].get(_KEY) != b['panel']['original']['position']):
+            raise ValueError('Unregistered support panel')
+        nominal = mount['shift_cm']
+    if len(offset) != 3 or not math.dist(offset, nominal) <= 0.001:
         raise ValueError("Different native nose mount")
 
     def shift(x):
@@ -282,7 +290,7 @@ def _trim_panel(u, s, trial, restore=False):
         return
     (bounce,) = [a for a in s.lamps if a.get_actor_label() == _BOUNCE]
     at = bounce.get_actor_location()
-    panel = mounted_panel(trial["binding"], [at.x, at.y, at.z])
+    panel = mounted_panel(trial["binding"], [at.x, at.y, at.z], mount=s.mount)
     key = panel["candidate"]
     (obj,) = [a for a in s.lamps if a.get_actor_label() == _KEY]
     c = obj.get_component_by_class(u.RectLightComponent)
