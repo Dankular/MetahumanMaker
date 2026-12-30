@@ -23,7 +23,7 @@ Use the [portrait review guide](portrait-review.md) on the primary and every sup
 ## Eyes
 
 - [ ] L09 EY01 **Iris height map**. Separate radial fibre relief from colour. Check parallax and self-shadow with a fixed pupil during light and gaze sweeps.
-- [ ] L10 EY02 **Separate corneal and iris normals**. Isolate the two surfaces. Verify smooth moving corneal highlights above detailed iris fibres on each eye.
+- [x] L10 EY02 **Separate corneal and iris normals**. Verified on the [native dual-normal eye path](portrait-workflow.md#verify-the-iris-shader). Both eyes retained smooth moving corneal highlights over a measurable short-wavelength iris response. Repeat the check for each host. Custom iris, material quality and startup settings affect the result.
 - [ ] L11 EY03 **Meniscus and moisture normals**. Fit the tear film to the lid and sclera. Check reflection breakup, blink contact, doubled edges and shimmer.
 - [ ] L12 EY04 **Conjunctiva and caruncle detail**. Fit local wetness and vessels at both inner corners. Validate scale, colour, depth and lid contact through a blink.
 

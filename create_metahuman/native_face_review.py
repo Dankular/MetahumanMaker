@@ -257,7 +257,7 @@ def start(scene,action):
     if action=='PREPARE_SCULPT':
         from .native_pose_sculpt import export
         request['sculpt_snapshot']=export(bpy.context,folder)
-    names={'unreal_face_review','unreal_face_comparison','unreal_revision_bounds','unreal_actor_preview','process_ref','unreal_face_look','unreal_portrait','unreal_portrait_render','portrait_makeup','unreal_skin_normal_response','unreal_skin_repair','unreal_lod_correctives','capture_storage','expression_controls','resource_budget'}
+    names={'unreal_face_review','unreal_face_comparison','unreal_revision_bounds','unreal_actor_preview','process_ref','unreal_face_look','unreal_portrait','unreal_portrait_render','unreal_iris_response','portrait_makeup','unreal_skin_normal_response','unreal_skin_repair','unreal_lod_correctives','capture_storage','expression_controls','resource_budget'}
     if action in {'STAGE_LIDS','REVISE_BOUNDS'}:names.update({'unreal_lid_staging','unreal_globe_rigidity','unreal_groom','unreal_groom_representations'})
     if action in {'PREPARE_LIDS','PREPARE_SCULPT','PREPARE_BANK','PREPARE_INTERVALS','PREPARE_NEUTRAL'}:
         pending=['unreal_lid_preparation','lid_calibration_worker','lid_calibration','native_pose_sculpt_solver','native_lid_repair_bank','native_interval_fields','native_neutral_lid_fit'];seen=set()
@@ -642,6 +642,12 @@ def draw(layout,context):
                     tint.prop(g, 'makeup_' + key, slider=True)
                 active = state.get('makeup_readback') or {}
                 tint.label(text=f'{len(active)} fitted layers active')
+            for side,eye in (state.get('iris_route') or {}).get('eyes',{}).items():
+                label={'enabled':'normal input active','requires_restart':'enable r.IrisNormal at startup',
+                       'inactive_input':'normal input inactive','missing_or_ambiguous':'check eye slots',
+                       'unverified_branch':'check custom iris switch','unverified_master':'unverified eye shader',
+                       'unverified_renderer':'unverified renderer'}.get(eye['status'],'readback unavailable')
+                skin.label(text=f'Iris {side} · {label}',icon='CHECKMARK' if eye['status']=='enabled' else 'INFO')
             values.prop(g, 'look_portrait')
             if g.look_portrait:
                 values.label(text='Preview only. Restore exits this look.')

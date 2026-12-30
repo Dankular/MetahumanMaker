@@ -131,6 +131,8 @@ def _actor(unreal,path):
 def _report(unreal,state,actor,**extra):
     look=_look_api();skin=look['info'](unreal,actor)
     values={key:skin[key] for key in ('normal','micro')} if skin else None
+    iris=runpy.run_path(str(Path(__file__).with_name('unreal_iris_response.py')))
+    extra['iris_route']=iris['readback'](unreal,look['face_component'](unreal,actor))
     return dict(status='complete',mode=state['mode'],origin=state['origin'],actor=state['actor'],actor_label=state['actor_label'],raw_controls=state['raw_controls'],controls=state['controls'],preview_applied=state['preview_applied'],look_values=values,makeup_values=(state.get('look') or {}).get('makeup'),makeup_readback=(state.get('look') or {}).get('makeup_readback'),portrait_values=(state.get('look') or {}).get('portrait'),portrait_readback=(state.get('look') or {}).get('readback'),look_preview=bool(state.get('look')),skin_undo_available=look['undo_available'](unreal,actor),assets_saved=0,comparison=state.get('comparison'),shaded_capture=state.get('shaded_capture'),calibration_capture=state.get('calibration_capture'),calibration_capture_folder=state.get('calibration_capture_folder',''),calibration_capture_attempt=state.get('calibration_capture_attempt'),calibration_preparation=state.get('calibration_preparation'),calibration_preparation_attempt=state.get('calibration_preparation_attempt'),calibration_staging=state.get('calibration_staging'),**extra)
 
 

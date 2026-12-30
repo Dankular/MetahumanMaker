@@ -58,6 +58,23 @@ A calibrated host can call `portrait_dna_writer.columns` on its installed 22-reg
 
 `portrait_pipeline.profile_trial` and `cheek_trial` return camera-locked joint offsets for temporary captures. Capture control, candidate, candidate repeat and control repeat under unchanged lights. Test the eye, lip, neck and jaw guards before accepting either. A changed pose or unobserved station requires a new measurement. The lower-lid trial compares each opening at three stations relative to the canthal axis. Maker leaves a side unchanged if the arc measurements disagree. It never uses a lid adjustment to compensate for gaze or flickering reflections.
 
+## Verify the iris shader
+
+**Review Unreal Face** reports the state of each iris independently. A texture reference can be valid while the renderer ignores its normal. The measured path uses the native unified eye material, custom iris enabled, baking disabled, Substrate off, and High or Epic material quality. Other paths remain unverified.
+
+When the iris input needs a restart, use this project setting before starting Unreal. Keep the existing section if it is already present. Shader compilation can take several minutes. Maker reads back the setting and leaves running projects untouched.
+
+```ini
+[SystemSettings]
+r.IrisNormal=1
+```
+
+For L10, hold the eye pose, lid gap, pupil, frame, exposure and other textures fixed. Work with linear floating-point RGB frames. Pass two independent shots per control to `portrait_iris_sensor.normal_response`. Test the fitted normal, native texture, zero strength and fitted return. The masks cover the iris, the visible fibres inside the iris and a separate sclera sample. A specular spot or an overall colour shift cannot demonstrate a fibre response. Measure both broad and short-wavelength changes, mask the reflections and reject sclera leakage. Repeat for two key positions on both renderer settings.
+
+Move the eye light through five equally spaced positions. Feed both repeats and the predicted locations to `portrait_iris_sensor.reflection_arc` for each eye. Inspect spot splitting, motion direction, held-out positions and energy steps. Use `unreal_iris_response.readback` on the actual face and `checked` on the verified captures. The fitted host records the measurements in `evidence/iris_response`, the portable replay in `evidence/iris_sensor` and the live material state in `evidence/iris_route`. A changed camera cannot inherit a previously measured optical match.
+
+The native check used 64 exposures across two startup settings and another 20 for the moving glint. All eight fitted controls gave distinct fibre responses with stable sclera and no more than 0.036 px glint drift. Held-out glint interpolation errors peaked at 0.90 px and 1.05 px, respectively. The ideal sphere prediction missed by up to 5.87 px. One cold baseline showed glint movement and is recorded separately with its repeat test. These results establish independent normal response. L09 and L15 still require their own measurements.
+
 ## Calling the fitted stage
 
 Pass zero-argument functions for your own data sources. The host owns the editor transaction. The workers read geometry in centimetres and report import error in millimetres. Portrait image residuals use the camera's pixel grid.
@@ -88,7 +105,7 @@ fit["queue"] = portrait_queue.evaluate(fit)
 | L01–L03 | `portrait_fit` and `portrait_fit_surface.profile_offsets` solve bounded facial controls and test mesh strain, protected stations and neck registration. | Separate projection residuals, support limits, collar movement and held brow controls |
 | L04–L07 | `portrait_fields` builds an occlusion horizon, bent normals, curvature, shell thickness, directional roughness and separate areas for lip creases and moisture. | Surface coverage, shell validity, wet line and scattering calibration |
 | L08 | `portrait_runtime` pairs resident and virtual texture traces at the same camera settings. | Mip transitions, page misses, seam and interior errors, GPU time and memory |
-| L09–L12 | `portrait_optics` prepares iris relief, independent cornea and iris normals, wet surfaces, vessels and inner corners. `portrait_optics_nodes` previews supported layers. | Donor coverage per eye and exposed shader inputs |
+| L09–L12 | `portrait_iris_relief` computes residual displacement and self-shadow. `portrait_iris_sensor` measures the two surfaces. `portrait_optics` prepares iris relief, independent cornea and iris normals, wet surfaces, vessels and inner corners. `portrait_optics_nodes` previews supported layers. | Donor coverage per eye and exposed shader inputs |
 | L13–L15 | `portrait_fields_strain` compares directional detail with measured changes. `portrait_runtime_surfaces` tests a decoder on held-out clips. `portrait_optics` corrects refraction and reprojects real samples. | Region errors, held-out timings, arc, pupil, gaze and catchlight residuals |
 | L16–L17 | `portrait_fit_surface` proposes guide, iris, light and pigment changes while `portrait_fit` checks the other views. | Per-view evidence, repeat noise, pose restrictions and protected regions |
 | L18–L21 | `portrait_anatomy` evaluates motion. `portrait_runtime` checks clean transfer, independent body camera fits, scale and clothing evidence. | Motion contacts, hardware measurements and reconstruction history |
@@ -97,6 +114,10 @@ fit["queue"] = portrait_queue.evaluate(fit)
 | L29–L30 | `portrait_runtime_surfaces` extends vellus coverage and subdivides geometry with skin weights. `unreal_portrait` transfers native groom roots. | Counts, binding target, silhouette errors, continuity and LOD evidence |
 
 ## Profile registration and stage measurements
+
+A profile-only adjustment can be reviewed independently of a rest-shape change. Use `portrait_queue.profile_choice` with the signed jaw comparison, its matching assembly, review record and protected poses. Apply absolute offsets only after the baseline profile has settled. Release the offsets before switching views.
+
+For a separate geometry test, `portrait_profile_shape` constrains the three other contours, the neck welds, lip seal and landmark vertices. Import the candidate in isolation. Use `unreal_profile_shape.validate` and `bind_trial` to keep its native face and assembly identities separate from the control. Use `export_face` to check the actual LOD0 actor against the import before comparing two controls, two candidates and a restored frame. Unreal may regenerate lower detail geometry even if the corresponding input DNA meshes are unchanged.
 
 Run `portrait_profile.register` on the unmirrored head crop, with a known mirror flag if the source was flipped. It uses surface points on the same anatomical side as the detected turn. Ear, eye, nose and lip anchors drive the camera. The lower ear, pupil and lip seam are independent checks. Keep the annotated and fitted rows separate. Unsupported sides, inconsistent landmarks and bound hits hold the trial.
 

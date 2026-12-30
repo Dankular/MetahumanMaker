@@ -23,6 +23,125 @@ def digest(row):
 
 
 class FitStage(unittest.TestCase):
+    def test_independent_hdr_iris_relief_sclera_glints_and_heldout_arc(self):
+        import portrait_iris_sensor as sensor
+        y,x=np.indices((128,128))
+        r=np.hypot(x-64,y-64)
+        gate=dict(iris=r<48,fibres=(r<42)&(r>20),sclera=r>54,radius=48.)
+        def pair(px=64):
+            sample=np.full((2,128,128,3),.2,dtype=np.float32)
+            sample[:,63:66,px-1:px+2,:]=2.
+            return sample
+        native=pair()
+        active=pair()
+        active[:,gate['fibres'],:]+=.025*np.cos(x[gate['fibres']][:,None]*1.3)
+        check=sensor.normal_response(gate,fitted=active,zero=native,native=native,restored=active)
+        self.assertEqual(check['status'],'isolated')
+        leaked=active.copy()
+        leaked[:,gate['sclera'],:]+=.02
+        self.assertEqual(sensor.normal_response(gate,fitted=leaked,zero=native,native=native,
+                                                restored=leaked)['status'],'held')
+        offsets=[-8,-4,0,4,8]
+        expected=np.array([[64.5+p,64.5] for p in offsets])
+        results=sensor.reflection_arc(gate,offsets,[pair(64+p) for p in offsets],expected)
+        self.assertEqual(results['trajectory']['status'],'smooth')
+        frames=[pair(64+p) for p in offsets]
+        frames[1]=pair(56)
+        self.assertNotEqual(sensor.reflection_arc(gate,offsets,frames,expected)['trajectory']['status'],'smooth')
+        with self.assertRaises(ValueError):
+            sensor.normal_response(gate,fitted=active[0],zero=native,native=native,restored=active)
+
+    def test_native_iris_requires_both_shader_and_real_held_out_response(self):
+        import unreal_iris_response as iris
+        config={'r.IrisNormal':1,'r.ClearCoatNormal':0,'r.Substrate':0,'r.RayTracing':1}
+        eye=dict(strength=1.26,map=True,baked=False,custom=True,master=iris.MASTER)
+        self.assertEqual(iris.route(config,1,eye),'enabled')
+        self.assertEqual(iris.route(config,3,dict(eye,map=False)),'inactive_input')
+        self.assertEqual(iris.route(config,3,dict(eye,strength=0)),'inactive_input')
+        self.assertEqual(iris.route(dict(config,**{'r.IrisNormal':0}),1,eye),'requires_restart')
+        self.assertEqual(iris.route(dict(config,**{'r.Substrate':1}),1,eye),'unverified_renderer')
+        self.assertEqual(iris.route(config,1,dict(eye,baked=True)),'unverified_branch')
+        region=dict(fibres='broad',short_band='broad',sclera='hold')
+        result=dict(enabled=dict(stock=region,zero=region,glints='stable'),disabled_null=True,
+                    isolated=True,disabled_glints='stable')
+        check=dict(verified=True,motion='smooth',lights=dict(primary=result,oblique=result))
+        receipt=dict(renderer=config,checks=dict(L=check,R=check),
+                     coverage=dict(frames=84,eyes=2,lights=2,positions=5,returns=3))
+        receipt['digest']=digest(receipt)
+        live=dict(renderer=config,material_quality=1,matching_camera=True,matching_measured_setup=True,
+                  proof=receipt['digest'],eyes={k:dict(matching_material=True,verified=True,strength=1.26)
+                                                   for k in 'LR'})
+        snap=dict(renderer=config,material_quality=1,eyes={k:dict(eye,status='enabled') for k in 'LR'})
+        self.assertTrue(iris.checked(snap,receipt,live)['eyes']['L']['tested_setup'])
+        live['matching_camera']=False
+        live['eyes']['R']['strength']=0.
+        actual=iris.checked(snap,receipt,live)['eyes']
+        self.assertTrue(actual['L']['active'])
+        self.assertFalse(actual['L']['tested_setup'])
+        self.assertFalse(actual['R']['active'])
+        receipt['coverage']['frames']=0
+        with self.assertRaises(ValueError):
+            iris.checked(snap,receipt,live)
+        del receipt['digest']
+        live['proof']=receipt['digest']=digest(receipt)
+        self.assertFalse(iris.checked(snap,receipt,live)['eyes']['L']['active'])
+
+    def test_surface_trial_has_a_distinct_stamp_and_never_switches_a_protected_camera(self):
+        import unreal_profile_shape as api
+        base=dict(full_dna='a',dna='h',face='a0',layout='u',bound_layout='v',matched=92,
+                  parent='p',skeleton='bones',body='mesh',max_weld_mm=.0001,version='x')
+        new=dict(base,full_dna='b',face='b0')
+        fixed=dict(pose='raw',camera='cam',registered='mounted')
+        plan=dict(status='trial_only',selected=False,verified_lods=[0],parent_assembly=digest(base),
+                  applied='b',source='a',reference_face='a0',face='b0',seam_mm=.0001,layout='v',
+                  version='x',trial='trial',key='k',approval='ok',source_pose=dict(profile=fixed))
+        reg=dict(assembly=digest(base),views=dict(profile=dict(source='cam',pose='raw')))
+        layer=dict(assembly=digest(base),key='k',approval='ok',camera='mounted',pose='raw',role='profile')
+        bound,pose=api.bind_trial(plan,base,new,reg,layer)
+        self.assertEqual(bound['assembly'],digest(new))
+        self.assertEqual(pose['baseline'],reg['assembly'])
+        self.assertEqual(layer['assembly'],digest(base))
+        for changed in (dict(new,body='other'),dict(new,face='a0'),dict(new,matched=91)):
+            with self.assertRaises(ValueError):
+                api.bind_trial(plan,base,changed,reg,layer)
+        with self.assertRaises(ValueError):
+            api.bind_trial(plan,base,new,reg,dict(layer,camera='changed'))
+
+    def test_jaw_decision_requires_signed_assembly_and_protects_the_other_views(self):
+        import copy
+        full=dict(dna='child',full_dna='body')
+        views={k:dict(pose='raw-'+k,body='standing',camera=k) for k in ('primary','support','profile')}
+        checks=dict(assembly=digest(full),views=views,registration=digest(views))
+        item=dict(key='0'*64,role='profile',locked=True,restored=True,visual_review=True,applied=False,
+                  blocked=[],assembly='body',version='map',dna='child',release_stations={},tests={},inputs={})
+        for zone in ('throat','neck','lip','fold','tip','chin'):
+            name=zone+'/0'
+            target=zone=='chin'
+            item['release_stations'][name]=True
+            item['inputs'][name]=dict(target=target)
+            item['tests'][name]=dict(status='improved' if target else 'protected',passed=target,regressed=False,
+                                     gain=1. if target else 0.,repeat_noise=.25)
+        item['approval']=digest(item)
+        trial=dict(key=item['key'],assembly='body',dna='child',version='map',applied=False,profile=item,
+                   protected=dict(primary='raw-primary',support='raw-support'))
+        evidence=dict(jaw=trial,standing=dict(assembly=full),mounted_views=views,aligned_checks=checks)
+        fit=dict(dna='child',materials=dict(version='map'),evidence=evidence)
+        review=dict(dna='child',version='map',items=dict(jaw_profile=dict(report=item['approval'],keep=True)))
+        self.assertEqual(queue.profile_choice(fit,review)['role'],'profile')
+        self.assertIsNone(queue.profile_choice(fit,dict(review,items={})))
+        self.assertIsNone(queue.profile_choice(fit,dict(review,version='old')))
+        other=copy.deepcopy(fit)
+        other['evidence']['standing']['assembly']['full_dna']='another'
+        with self.assertRaises(ValueError):
+            queue.profile_choice(other,review)
+        item['tests']['lip/0']['regressed']=True
+        with self.assertRaises(ValueError):
+            queue.profile_choice(fit,review)
+        del item['approval']
+        item['approval']=review['items']['jaw_profile']['report']=digest(item)
+        with self.assertRaises(ValueError):
+            queue.profile_choice(fit,review)
+
     def test_patch_registration_shows_motion_and_rejects_flat_areas(self):
         import unreal_portrait_assembly as native
         frame=np.zeros((100,200),np.uint8)

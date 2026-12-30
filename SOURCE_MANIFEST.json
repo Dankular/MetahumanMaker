@@ -5,8 +5,8 @@
   "license": "MIT",
   "text_normalization": "LF for public text; vendored viewer bytes retained",
   "scope": "Original project code; separately licensed dependencies retain their notices",
-  "file_count": 562,
-  "total_bytes": 10900091,
+  "file_count": 569,
+  "total_bytes": 10973812,
   "files": {
     ".editorconfig": {
       "bytes": 265,
@@ -33,12 +33,12 @@
       "sha256": "847dbe7ea008deb6ab2250acd6fd7a89285081b1bef26a399db5ffc8e4b73359"
     },
     ".github/workflows/source-checks.yml": {
-      "bytes": 1574,
-      "sha256": "c4672297f8ad8ea0dcb35cbb4d41045465b3485f2ced552f9c932cb2c2e9caa3"
+      "bytes": 1637,
+      "sha256": "ae60be9cae1b3172f959dcb9cd28f18fb6701b2024c794632254e273a872de7b"
     },
     ".gitignore": {
-      "bytes": 2557,
-      "sha256": "cac8d7fdc4f2b1bc798631aa3e581d1cb41798d57071e727a6699d4687336a0b"
+      "bytes": 2602,
+      "sha256": "6021c8b59e76d18041e28aec1120690818ae818cfd56f2a5b54e49f41a871827"
     },
     "CODE_OF_CONDUCT.md": {
       "bytes": 747,
@@ -549,8 +549,8 @@
       "sha256": "1740c38ebc2956837d47204b219dce7acffce9743bed6accf1b8c97cddbfab82"
     },
     "create_metahuman/native_face_review.py": {
-      "bytes": 51477,
-      "sha256": "429019a6bf9ee251b1bff2330c7e18b96136391ba5e0843d8568c5c5cf07f11c"
+      "bytes": 52139,
+      "sha256": "3a8418f1f26e68141b78cff7ff70ea06833cfe82ea82f535d9a862d73c6b8b1b"
     },
     "create_metahuman/native_feature_restore.py": {
       "bytes": 28970,
@@ -848,6 +848,10 @@
       "bytes": 4766,
       "sha256": "ca3d36158e1ece455367e93e359e47cbad3cd6da48237c50c85aa3a48c1e05db"
     },
+    "create_metahuman/portrait_anatomy_rebind.py": {
+      "bytes": 4684,
+      "sha256": "f00aa088c536906c28260463efb7ea3a2695f54a900966da6f6283f2c7761893"
+    },
     "create_metahuman/portrait_anatomy_response.py": {
       "bytes": 6893,
       "sha256": "7f6cd5102e622aa952cbecd3615edc5e3a343886178bb8e1f3a30967d127fa09"
@@ -916,6 +920,14 @@
       "bytes": 21608,
       "sha256": "0b940376d29d6249a51a58bfcf63993646529dabd9943c22ac0b9f4a0570d640"
     },
+    "create_metahuman/portrait_iris_relief.py": {
+      "bytes": 8880,
+      "sha256": "5464ef4df88c568485a1ba72057c005c70e48f2d8760a7da147d02f5839d9121"
+    },
+    "create_metahuman/portrait_iris_sensor.py": {
+      "bytes": 10118,
+      "sha256": "69466a0cae04f5822bceb37daeafa13c6c26d4dc30aa0d47e40654a12871e560"
+    },
     "create_metahuman/portrait_jaw.py": {
       "bytes": 11508,
       "sha256": "a5a91d1a73075a51ce8efcb3c2b852e277b2cee620b94e841b07add4b66ce805"
@@ -960,9 +972,13 @@
       "bytes": 8085,
       "sha256": "b88121398eb8724fed425e5577e069a7d86041d61f6555d05222fe8c78103264"
     },
+    "create_metahuman/portrait_profile_shape.py": {
+      "bytes": 12677,
+      "sha256": "5c0fc76befd271c9ba2b3d5c432d1f6c19fb3b2098e10ca67f554c95aed0bdab"
+    },
     "create_metahuman/portrait_queue.py": {
-      "bytes": 17069,
-      "sha256": "c7a6898dfa992ab628caffcec0094fdb0becb170a1ab24d4a38a4f3483f32a6f"
+      "bytes": 22412,
+      "sha256": "3a1fd6ebccf3a8649e3f06b9eb270e2a2ca1e7eb790abce7723e8c8d91d3e2e1"
     },
     "create_metahuman/portrait_reflections.py": {
       "bytes": 12667,
@@ -1597,8 +1613,8 @@
       "sha256": "96d109cf5e8db8922dba6eed1422e09459690e20b804e01bf6cf740f9cbd62cd"
     },
     "create_metahuman/unreal_face_review.py": {
-      "bytes": 35155,
-      "sha256": "e17643bc342d3c76f091270d5cb6818ed28874dd2b6b4c2b18227b9624cc251d"
+      "bytes": 35323,
+      "sha256": "2bcae79302ac3b3ab0d030b9954deb7016f4d51a0b5c9b2bf5781068a8686e4f"
     },
     "create_metahuman/unreal_globe_gaze.py": {
       "bytes": 1137,
@@ -1627,6 +1643,10 @@
     "create_metahuman/unreal_import.py": {
       "bytes": 36617,
       "sha256": "822455b1830eb9246e5cf62da4cd2542f6036222b1e3901709981d90fc4fd6e4"
+    },
+    "create_metahuman/unreal_iris_response.py": {
+      "bytes": 6117,
+      "sha256": "1a0b2fba68c7fa0028ee863a8a46fc2a9eaf6eb876e1958f99caf10edb974965"
     },
     "create_metahuman/unreal_jobs.py": {
       "bytes": 55616,
@@ -1687,6 +1707,10 @@
     "create_metahuman/unreal_pose_bank.py": {
       "bytes": 6987,
       "sha256": "de3eea625e9fe38d472e3f7bdc040d8f199d1713d40863cb5f138c5225bad225"
+    },
+    "create_metahuman/unreal_profile_shape.py": {
+      "bytes": 6139,
+      "sha256": "5f278c0860b33e798a10c2df8f40290af073a8fda9c52a8aa827e71ce6a392e1"
     },
     "create_metahuman/unreal_revision_bounds.py": {
       "bytes": 10319,
@@ -1929,8 +1953,8 @@
       "sha256": "d3fd0e67588898bbae3165ece3b7ebfc8ce66bfbd01caeea7c65499012faba08"
     },
     "docs/likeness-queue.md": {
-      "bytes": 7872,
-      "sha256": "5afb9119250f309dae0e2efa20b4269cf34e8ade5e6e592955b6e98848a7600b"
+      "bytes": 8062,
+      "sha256": "47580766e96299aef26aed5f25b89fe48bd05afa3ea36c0be8d755d0c5fd5579"
     },
     "docs/media/README.md": {
       "bytes": 1536,
@@ -1977,8 +2001,8 @@
       "sha256": "3bdfdccd4b3e9321e7928170cba3cfd3ef08cbc962aaf5829507506752ef2c7d"
     },
     "docs/portrait-workflow.md": {
-      "bytes": 20245,
-      "sha256": "75f302c7cabdcaa0ad59cc9ae63ec2c1a17c1dc5ac1bde97a70e150363d91d0d"
+      "bytes": 23591,
+      "sha256": "fdfcf62bb0b718e8445a5ad508748563ba49da529f757d60c4d928f80ff31ede"
     },
     "docs/quickstart.md": {
       "bytes": 4536,
@@ -2165,8 +2189,8 @@
       "sha256": "71b69403f305326d897c4cde13c3dd9cecbc1bd03e333ff1774822fe2bdcea35"
     },
     "tests/portrait_anatomy.py": {
-      "bytes": 17397,
-      "sha256": "7c5562bbee38b979ecc2baff1282c68d3edb0f85b8fa9a91c95d869e064b36d9"
+      "bytes": 19524,
+      "sha256": "79c5ece7b3acf6e205a04161058019229dc6c942cd1b79ba398bc1be4bfca731"
     },
     "tests/portrait_fields_validation.py": {
       "bytes": 12887,
@@ -2185,16 +2209,20 @@
       "sha256": "4670f3cf0c85c7ffb897656564b2481f161683c36a97302be1bc8b3a68c28476"
     },
     "tests/portrait_optics_validation.py": {
-      "bytes": 15775,
-      "sha256": "a349c199fa3ecefc279856db5654e72080ff7bc65c08003942854807d6a606ab"
+      "bytes": 18374,
+      "sha256": "56d31e58df4d5299114bd7f9c4462ea5ee42f70057cd62d335b836dddf288dda"
+    },
+    "tests/portrait_profile_shape_regression.py": {
+      "bytes": 2905,
+      "sha256": "40abe905b5c865fb65305c16608f615aadb4c7db260e4bed6c4f221826e8f4c3"
     },
     "tests/portrait_runtime.py": {
       "bytes": 23423,
       "sha256": "40bbc1b99ac4cbf964ea92fe71aad2cf03a49c2d955a77c99e851ad2047bd00c"
     },
     "tests/portrait_stage.py": {
-      "bytes": 37952,
-      "sha256": "0ab7f4e7b25c6e967f90363482b1bc5a509a418d72a3d4706d697816c98c45cb"
+      "bytes": 45560,
+      "sha256": "6e2dba38a9f4b09c8e9b53d5d91ed77fece157b38beea58f545cb39706e34909"
     },
     "tests/release_source.py": {
       "bytes": 4637,
@@ -2249,8 +2277,8 @@
       "sha256": "5da00c36fc8ddeee33cd3e33a22836867e7e52e9cabd29962bdf05348d608986"
     },
     "tools/source_release.py": {
-      "bytes": 11567,
-      "sha256": "2a513a1dc72a64a4dd5b78f73f36d4f130b2db064994de8ae1bd68a3df8111a9"
+      "bytes": 11617,
+      "sha256": "47a3ab4b736e17f334107594ae8c2918aab301354807078dac2b6f53c0ffad9e"
     },
     "tools/verify_package.py": {
       "bytes": 1949,

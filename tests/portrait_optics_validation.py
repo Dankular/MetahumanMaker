@@ -12,6 +12,7 @@ import portrait_optics as op
 import portrait_optics_nodes as nodes
 import portrait_eye_cycle as cycle
 import portrait_eye_surface as surface
+import portrait_iris_relief as relief
 
 
 class OpticalCycle(unittest.TestCase):
@@ -316,6 +317,56 @@ class EyeSurfaceTests(unittest.TestCase):
             self.apply_pair(True,False)
         with self.assertRaises(ValueError):
             self.apply_pair(1,False)
+
+
+class IrisReliefTests(unittest.TestCase):
+    def test_plane_does_not_repeat_refraction(self):
+        height = np.zeros((96,96),dtype='f4')
+        ray = [-.34,.1,.93]
+        fields = relief.solve(height,ray,[([.72,.1,.67],1.)])
+        self.assertFalse(fields['offset_mm'].any())
+        self.assertFalse(fields['occlusion'].any())
+        test = np.random.default_rng(42).random((111,111,4),dtype=np.float32)
+        p,n = relief.sample(test,test[...,:3],fields)
+        np.testing.assert_array_equal(p,test)
+        np.testing.assert_array_equal(n,test[...,:3])
+
+    def test_light_independent_offset_and_view_independent_shadows(self):
+        h = op.layers(128)['height']
+        left,right = [-.4,0.,.92],[.4,0.,.92]
+        grazing = [([.99,0.,.14],1.)]
+        a = relief.solve(h,left,grazing)
+        b = relief.solve(h,right,grazing)
+        c = relief.solve(h,left,[([0.,0.,1.],1.)])
+        self.assertGreater(float(np.max(abs(a['offset_mm']-b['offset_mm']))),.005)
+        np.testing.assert_array_equal(a['offset_mm'],c['offset_mm'])
+        np.testing.assert_array_equal(a['occlusion'],b['occlusion'])
+        self.assertGreater(int(np.count_nonzero(a['occlusion'])),0)
+        self.assertFalse(c['occlusion'].any())
+        test = np.random.default_rng(37).random((128,128,4),dtype=np.float32)
+        p,n = relief.sample(test,test,a)
+        np.testing.assert_array_equal(p[...,3],test[...,3])
+        np.testing.assert_array_equal(n[...,3],test[...,3])
+        np.testing.assert_array_equal(n[...,[0,2]],p[...,[0,2]])
+        self.assertTrue(np.all(p[...,1]<=n[...,1]))
+        self.assertTrue(np.any(p[...,1]<n[...,1]))
+        p,n = relief.sample(test,test,a,displacement=False)
+        np.testing.assert_array_equal(test,n)
+        np.testing.assert_array_equal(test[...,[0,2,3]],p[...,[0,2,3]])
+
+    def test_mirrored_uv_and_invalid_emitter(self):
+        u,v = np.meshgrid(np.linspace(-.15,.15,9),np.linspace(-.15,.15,9))
+        q = np.stack((u.ravel(),v.ravel()),axis=1)
+        xyz = np.column_stack((q*[3.,-3.],np.sqrt(1.2**2-9.*(q*q).sum(1))))
+        frame = relief.register(xyz,q+.5,[0.,0.,0.])
+        np.testing.assert_allclose(frame,np.diag([1.,-1.,1.]),atol=1.e-6)
+        lights = relief.rectangle([0.]*3,frame,[18.,-35.,80.],[0.]*3,30.,50.)
+        self.assertEqual(len(lights),9)
+        self.assertGreater(lights[4][0][1],0.)
+        with self.assertRaises(ValueError):
+            relief.solve(np.zeros((64,64)),[0.,0.,1.],[])
+        with self.assertRaises(ValueError):
+            relief.register(xyz,q*0.+.5,[0.]*3)
 
 
 if __name__=='__main__':

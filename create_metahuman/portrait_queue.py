@@ -22,6 +22,58 @@ def _require(test, reason):
         raise ValueError(reason)
 
 
+def _stamp(value):
+    return _digest(json.dumps(value,sort_keys=True,allow_nan=False).encode())
+
+
+def profile_choice(fit, review):
+    """Reuse a measured correction only on its exact assembled profile.
+
+    A profile can improve while the oblique test fails. This decision never
+    changes the base DNA or the separately verified four-camera registration.
+    The host must still verify the archive and read back the current pose.
+    """
+    evidence = fit['evidence']
+    trial = evidence.get('jaw')
+    item = review.get('items',{}).get('jaw_profile',{})
+    if not trial or item.get('keep') is not True or 'aligned_checks' not in evidence:
+        return None
+    row = trial['profile']
+    approval = row.get('approval')
+    if not approval or approval!=item.get('report'):
+        return None
+    if review.get('dna')!=fit['dna'] or review.get('version')!=fit['materials']['version']:
+        return None
+    _require(row['role']=='profile' and row['locked'] and row['restored']
+             and row['visual_review'] and not (row['applied'] or trial['applied'] or row['blocked'])
+             and re.fullmatch('[a-f0-9]{64}',trial['key']) and trial['key']==row['key']
+             and approval==_stamp({k:v for k,v in row.items() if k!='approval'}),
+             'Profile selection does not match the reviewed trial')
+    checks=evidence['aligned_checks']
+    assembly=evidence['standing']['assembly']
+    _require(trial['assembly']==row['assembly']==assembly['full_dna']
+             and checks['assembly']==_stamp(assembly)
+             and row['dna']==trial['dna']==fit['dna']
+             and row['version']==trial['version']==fit['materials']['version']
+             and checks['registration']==_stamp(evidence['mounted_views'])
+             and trial['protected']=={k:checks['views'][k]['pose'] for k in ('primary','support')},
+             'Different portrait assembly or protected poses')
+    tests=row['tests']
+    _require(tests and tests.keys()==row['release_stations'].keys()==row['inputs'].keys()
+             and all(row['release_stations'].values()) and all(
+                 not t['regressed'] and (
+                     (t['status']=='improved' and t['passed'] and t['gain']>t['repeat_noise'])
+                     or (not row['inputs'][k]['target'] and t['status']=='protected'
+                         and abs(t['gain'])<=t['repeat_noise'])) for k,t in tests.items())
+             and any(k.startswith('chin/') and t['status']=='improved' and t['gain']>t['repeat_noise']
+                     for k,t in tests.items()) and all(any(k.startswith(zone+'/') for k in tests)
+                     for zone in ('throat','neck','lip','fold','tip')),
+             'Incomplete or unsuccessful individual profile tests')
+    view=checks['views']['profile']
+    return dict(key=trial['key'],approval=approval,role='profile',pose=view['pose'],
+                body=view['body'],camera=view['camera'],assembly=checks['assembly'])
+
+
 def attach(fit, reports, *, unavailable=None):
     """Attach verified local measurements to one identity. No score aggregation.
 
@@ -67,6 +119,24 @@ def attach(fit, reports, *, unavailable=None):
             _require(row['registration']==_digest(json.dumps(reports['mounted_views'],sort_keys=True,allow_nan=False).encode())
                      and row['assembly']==reports['mounted_views']['assembly']
                      and row['views'].keys()==reports['mounted_views']['views'].keys(),'Misregistered camera checks')
+        if name=='profile_surface':
+            _require(row['complete'] and not (row['selected'] or row['applied'])
+                     and set(row['views'])=={'primary','support','profile','oblique'}
+                     and row['geometry']['welds']==92 and row['geometry']['weld_mm']<=.005,
+                     'Incomplete profile comparison')
+        if name=='iris_sensor':
+            _require(row['proof']==reports['iris_response']['digest'] and row['frames']>=84
+                     and row['status']=='reproduced' and re.fullmatch('[a-f0-9]{64}',row['readback']),
+                     'Mismatched paired iris observations')
+        if name=='iris_route':
+            paired=reports['iris_response']
+            _require(row['proof']==paired['digest'] and row['assembly']==paired['assembly']
+                     and row['assembly']==reports['mounted_views']['assembly']
+                     and set(row['eyes'])=={'L','R'}, 'Unrelated native iris setup')
+            for side,eye in row['eyes'].items():
+                _require(not eye['active'] or (eye['controls'] and eye['route']=='enabled'
+                         and paired['renderer']==row['renderer'] and paired['checks'][side]['verified']),
+                         'Unsupported native iris on '+side)
         if name=='viewport':
             _require(not row['isolated_shader'] and bool(row['streams']),'Missing editor streams')
         if name in ('registration','constrained'):
@@ -80,6 +150,10 @@ def attach(fit, reports, *, unavailable=None):
     failures = dict(unavailable or {})
     _require(not (reports.keys() & failures.keys()),'Ambiguous test state')
     summary = dict(fit,evidence=dict(reports),unavailable=failures)
+    if 'jaw_profile' in summary.get('assembly_choices',{}):
+        selected=summary['assembly_choices']['jaw_profile']
+        reviewed=dict(dna=child,version=version,items=dict(jaw_profile=dict(keep=True,report=selected['approval'])))
+        _require(profile_choice(summary,reviewed)==selected,'Different profile layer')
     summary['queue'] = evaluate(summary)
     json.dumps(summary,allow_nan=False)
     return summary
@@ -122,12 +196,14 @@ def evaluate(fit):
     sides = 'correctives/side_projections/'
     mounted = ['evidence/mounted_views','evidence/aligned_checks']
     eyes = ['materials/optics/eyes','evidence/eye_checks','evidence/reflections','evidence/film',
-            'evidence/film_support','evidence/eye_alignment','evidence/eye_cycle','evidence/eye_macro',seen+'primary/optics']
+            'evidence/film_support','evidence/eye_alignment','evidence/eye_cycle','evidence/eye_macro','evidence/iris_response',
+            'evidence/iris_route','evidence/iris_sensor','evidence/iris_parallax','evidence/iris_relief','evidence/iris_overlay', seen+'primary/optics']
     skin = 'materials/skin/'
+    profile = ['evidence/jaw','evidence/profile_surface','assembly_choices/jaw_profile']
     add(1,'Throat and fold','Inspect the oblique fold and fixed-camera throat trials',
-        sources=[sides+'oblique',sides+'profile','evidence/profile','evidence/constrained','evidence/registered_throat',seen+'profile'])
+        sources=[sides+'oblique',sides+'profile','evidence/profile','evidence/constrained','evidence/registered_throat',seen+'profile']+profile)
     add(2,'Jaw and chin','Check the held-out neck rows and both jaw contours',
-        sources=[sides+'profile','evidence/registration','evidence/constrained','evidence/registered_throat',seen+'profile'],missing=features('chin','jaw'))
+        sources=[sides+'profile','evidence/registration','evidence/constrained','evidence/registered_throat',seen+'profile']+profile,missing=features('chin','jaw'))
     add(3,'Brow tails','Check each tail against the protected inner brow and lid',
         sources=['correctives/registered','evidence/brow','evidence/combined_brow','evidence/eye_checks',
                  seen+'primary/strands'],live='brow' in reviewed,missing=features('brow'))
@@ -143,12 +219,15 @@ def evaluate(fit):
         sources=['evidence/streaming_checks','evidence/viewport'])
     add(9,'Iris relief','Verify parallax and shadows during light and gaze sweeps',
         sources=eyes,mounted=pair('iris_normal'),missing=optics('iris','pupil','gaze'))
+    native_eyes = _value(fit,'evidence/iris_route/eyes') or {}
+    active_normals = set(native_eyes)=={'L','R'} and all(v['active'] for v in native_eyes.values())
     add(10,'Cornea and iris','Check glints on each smooth cornea against iris fibres',
-        sources=eyes,live='eyes' in reviewed and 'iris' in reviewed,missing=optics('glint'))
+        sources=eyes+['render/iris_route'],live=active_normals or (
+            not native_eyes and 'eyes' in reviewed and 'iris' in reviewed),missing=optics('glint'))
     add(11,'Tear film','Check wet edges through a complete blink',
         sources=eyes+['evidence/lid1','evidence/lid1x'],mounted=pair('wet'),missing=optics('tear'))
     add(12,'Inner eye corners','Inspect vessel scale and lid contact on both sides',
-        sources=eyes,mounted=pair('vessel'),missing=optics('visibility','tear'))
+        sources=eyes+['evidence/vessel_control'],mounted=pair('vessel'),missing=optics('visibility','tear'))
     add(13,'Strain and pores','Compare actual pore and follicle travel with strand roots',
         sources=[skin+'strain','strain/regions','evidence/motion','evidence/motion_response',seen+'primary/motion'],
         live='motion' in reviewed,
@@ -165,7 +244,7 @@ def evaluate(fit):
                  'evidence/eye_alignment','evidence/lip','evidence/selected_views']+mounted,
         live='cheek' in reviewed,missing=features('corner','nose','cheek'))
     add(18,'Runtime anatomy','Test live contacts, LOD transitions and isolated cost',
-        sources=['anatomy/contacts','anatomy/simulation','evidence/viewport'],scope='source rig')
+        sources=['anatomy/contacts','anatomy/simulation','evidence/viewport','runtime/calibrated_lods','runtime/coupling_rebind'],scope='source and calibrated transfer')
     add(19,'Shoulder view','Confirm a clear lower nose edge and a registered shoulder',
         sources=['correctives/registered','runtime/body/views','evidence/eye_checks','evidence/calibration',
                  'evidence/protected_camera','evidence/bounce','evidence/combined_bounce',
@@ -183,17 +262,17 @@ def evaluate(fit):
         (25,'Nose bridge','Verify a stable bridge interval with tip fixed')):
         add(num,name,test,sources=['regressions/items/L%02d'%num,'regressions/trials/items/L%02d'%num],scope='regression fixture')
     add(26,'Internal contacts','Test adjacent muscles and organs through continuous motion',
-        sources=['anatomy/contacts','anatomy/partition_candidates','anatomy/articulation','evidence/hands','evidence/collar_motion'],scope='source rig')
+        sources=['anatomy/contacts','anatomy/partition_candidates','anatomy/articulation','evidence/hands','evidence/collar_motion','runtime/coupling_rebind'],scope='source rig')
     add(27,'Chaos Flesh','Check gravity, moving poses and substeps before surface coupling',
-        sources=['anatomy/simulation','anatomy/partition_candidates'],scope='source rig')
+        sources=['anatomy/simulation','anatomy/partition_candidates','runtime/coupling_rebind'],scope='source rig')
     add(28,'ML Deformer','Require paired animations and full-surface simulation targets',
-        sources=['anatomy/label_evidence'],scope='source rig')
+        sources=['anatomy/label_evidence','anatomy/partition_candidates','runtime/calibrated_lods','runtime/coupling_rebind'],scope='source and calibrated transfer')
     fuzz = grooms.get('Vellus',{})
     add(29,'Vellus hair','Inspect both silhouettes and LODs in side and back light',
         sources=['render/grooms/Vellus','runtime/vellus'],
         live=bool(fuzz.get('visible') and fuzz.get('transferred') and fuzz.get('curves',0)>0))
     add(30,'Adaptive subdivision','Check deformation, seams, silhouette and shadows per LOD',
-        sources=['runtime/surfaces'],scope='source rig')
+        sources=['runtime/surfaces','runtime/calibrated_lods'],scope='source and calibrated transfer')
     return items
 
 

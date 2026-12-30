@@ -13,6 +13,7 @@ import portrait_anatomy as anatomy
 import portrait_anatomy_articulation as hip
 import portrait_anatomy_transfer as transfer
 import portrait_anatomy_response as response
+import portrait_anatomy_rebind as rebind
 import portrait_anatomy_constraints as support
 import portrait_anatomy_ue as stage
 
@@ -26,6 +27,46 @@ def run(section, **kwargs):
     report = anatomy.evaluate({'dna': DNA, section: dict(dna=DNA, **kwargs)})
     json.dumps(report, allow_nan=False)
     return report[section]
+
+
+class Rebind(unittest.TestCase):
+    def setUp(self):
+        self.x = np.vstack((POINTS + [2., 0., 0.], POINTS - [3., 0., 0.]))
+        self.t = np.arange(8).reshape((2, 4))
+        self.src = dict(carrier=[0, 0, 0], lower=[[6, 0, 0], [-6, 0, 0]],
+                        upper=[[7, 0, 4], [-7, 0, 4]])
+        self.dst = dict(carrier=[0, 2, 1], lower=[[5, 0, 0], [-5, 0, 0]],
+                        upper=[[6, 0, 4], [-6, 0, 6]])
+
+    def test_registration(self):
+        fitted, info = rebind.fit(self.x, self.t, source=self.src, recipient=self.dst, midline_mm=1.)
+        np.testing.assert_allclose(info['scale'], [10./12., .96, 1.25])
+        np.testing.assert_allclose(info['height_error_mm'], [10., -10.])
+        self.assertLess(info['max_relative_volume_change'], 1.e-12)
+        origin, _ = rebind.fit(fitted, self.t, source=self.dst, recipient=self.src, midline_mm=1.)
+        np.testing.assert_allclose(origin, self.x, atol=1.e-10)
+        json.dumps(info, allow_nan=False)
+
+    def test_rejects_mirror_weld_and_midline(self):
+        cross = self.t.copy()
+        cross[0, 0] = 4
+        bad = dict(self.dst, upper=self.dst['upper'][::-1])
+        for t, target, gap in ((cross, self.dst, 0.), (self.t, bad, 0.), (self.t, self.dst, 20.)):
+            with self.assertRaises(ValueError):
+                rebind.fit(self.x, t, source=self.src, recipient=target, midline_mm=gap)
+
+    @unittest.skipUnless(IGL, 'requires libigl')
+    def test_projection(self):
+        y = np.array([[2.2, .2, -.5], [-2.9, .1, -.4]])
+        f = np.vstack((TRIANGLES, TRIANGLES + 4))
+        result = rebind.project(self.x, f, y, radius_cm=.6)
+        reconstructed = (self.x[result['parents']] * result['weights'][:, :, None]).sum(1)
+        np.testing.assert_allclose(reconstructed - result['offsets_cm'], y)
+        np.testing.assert_allclose(result['offsets_cm'][:, 2], [.5, .4])
+        with self.assertRaises(ValueError):
+            rebind.project(self.x, f, y, radius_cm=.4)
+        with self.assertRaises(ValueError):
+            rebind.project(self.x, TRIANGLES, y, radius_cm=10.)
 
 
 class Support(unittest.TestCase):
