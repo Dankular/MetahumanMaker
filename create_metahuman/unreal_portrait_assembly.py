@@ -34,6 +34,9 @@ def prepare(unreal, editor, worker, character, root, measured, *, dna, parent):
         raise ValueError('Stale native calibration')
     path = root/'collar.dna'
     _check(path,plan['sha256'])
+    if (measured.get('rebound')!=plan.get('binding') or
+            measured.get('bound_layout')!=plan.get('binding',{}).get('layout')):
+        raise ValueError('Different collar influence map')
     current = worker.replay(editor,character,plan)
     if current!=receipt['active']:
         raise ValueError('The solver did not reproduce the imported body')
@@ -44,6 +47,29 @@ def prepare(unreal, editor, worker, character, root, measured, *, dna, parent):
         raise RuntimeError(str(result))
     return dict(plan=measured['plan'],full_dna=plan['sha256'],dna=dna,parent=parent,
                 measured=_stamp(measured),layout=measured['layout'])
+
+
+def bind_eyes(unreal, character, face):
+    """Some fresh heads keep editable eyes on the transient mesh, with empty component slots."""
+    if character.get_outermost().get_path_name()!='/Engine/Transient':
+        raise ValueError('Only a private preview can bind its eye overrides')
+    slots=list(map(str,face.get_material_slot_names()))
+    names=('eyeLeft_shader_shader','eyeRight_shader_shader')
+    if not all(slots.count(k)==1 for k in names):
+        raise ValueError('Unexpected optical slots')
+    indices=[slots.index(k) for k in names]
+    before=list(face.get_materials())
+    eyes=[before[i] for i in indices]
+    if eyes[0]==eyes[1] or not all(isinstance(m,unreal.MaterialInstanceDynamic) for m in eyes):
+        raise ValueError('Require independent editable eyes')
+    original=list(face.get_editor_property('override_materials'))
+    for i in indices:
+        if i>=len(original) or not original[i]:
+            face.set_material(i,before[i])
+    assigned=list(face.get_editor_property('override_materials'))
+    if list(face.get_materials())!=before or any(assigned[i]!=before[i] for i in indices):
+        raise ValueError('A transient eye material was replaced')
+    return True
 
 
 def rest_skeleton(component):
@@ -73,6 +99,11 @@ def verify(editor, worker, face, body, ticket, measured):
         raise ValueError('Wrong native surface or rest pose '+','.join(k for k in current if measured[k]!=current[k]))
     if measured['checked']['spans']!=worker.spans(bones):
         raise ValueError('Unexpected live body span')
+    if measured.get('rebound'):
+        if (measured['rebound']['source_layout']!=measured['layout']
+                or measured['rebound']['welds']!=92 or measured['rebound']['other_skin_rows']!=23957):
+            raise ValueError('Different fitted collar weights')
+        current['bound_layout']=measured['bound_layout']
     return dict(ticket,**current,matched=measured['checked']['matched'],
                 max_weld_mm=measured['checked']['max_weld_mm'],version=measured['version'])
 

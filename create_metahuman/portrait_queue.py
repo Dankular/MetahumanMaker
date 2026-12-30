@@ -119,11 +119,11 @@ def evaluate(fit):
     add(4,'Bent normals','Compare pore and crease response against repeated lights',
         sources=[skin+'coverage','evidence/visibility'],mounted=['bent'])
     add(5,'Thickness and curvature','Compare front and back scattering with the uniform control',
-        sources=[skin+'shell',skin+'scattering_calibrated','evidence/transport'])
+        sources=[skin+'shell',skin+'scattering_calibrated','evidence/transport','evidence/surface_response'])
     add(6,'Directional roughness','Check directional highlights during smile and release',
-        sources=[skin+'strain','evidence/transport'])
+        sources=[skin+'strain','evidence/transport','evidence/surface_response'])
     add(7,'Lip shading','Inspect closed, parted and smiling lip borders',
-        sources=[skin+'wet_line','evidence/transport','evidence/lip',seen+'support/makeup'],mounted=['lip_wet','lip_dry'])
+        sources=[skin+'wet_line','evidence/transport','evidence/surface_response','evidence/lip',seen+'support/makeup'],mounted=['lip_wet','lip_dry'])
     add(8,'Texture residency','Compare matched native page, seam and GPU measurements',
         sources=['evidence/streaming_checks','evidence/viewport'])
     add(9,'Iris relief','Verify parallax and shadows during light and gaze sweeps',
@@ -157,9 +157,9 @@ def evaluate(fit):
                  'evidence/film_support','evidence/balanced_bounce',seen+'support'],
         missing=features('tip')+optics('pupil'))
     add(20,'Clean rebuild','Recheck a clean stock-to-render transfer with both original views',
-        sources=['evidence/clean','evidence/fresh'],scope='fresh identity')
+        sources=['evidence/clean','evidence/fresh','evidence/fresh/readback'],scope='fresh identity')
     add(21,'Body and clothing','Check each pose, camera and garment clearance',
-        sources=['runtime/body','evidence/hands','evidence/body_sweep','render/assembly'],
+        sources=['runtime/body','evidence/hands','evidence/body_sweep','evidence/standing','evidence/collar_motion','evidence/mounted_pose','render/assembly'],
         live=bool(_value(fit,'render/assembly')),scope='fit' if _value(fit,'render/assembly') else 'source rig')
     for num,name,test in (
         (22,'Alar shadow','Recheck the lower nose edge, low lid and iris independently'),
@@ -168,7 +168,7 @@ def evaluate(fit):
         (25,'Nose bridge','Verify a stable bridge interval with tip fixed')):
         add(num,name,test,sources=['regressions/items/L%02d'%num],scope='regression fixture')
     add(26,'Internal contacts','Test adjacent muscles and organs through continuous motion',
-        sources=['anatomy/contacts','anatomy/partition_candidates','anatomy/articulation','evidence/hands'],scope='source rig')
+        sources=['anatomy/contacts','anatomy/partition_candidates','anatomy/articulation','evidence/hands','evidence/collar_motion'],scope='source rig')
     add(27,'Chaos Flesh','Check gravity, moving poses and substeps before surface coupling',
         sources=['anatomy/simulation','anatomy/partition_candidates'],scope='source rig')
     add(28,'ML Deformer','Require paired animations and full-surface simulation targets',
@@ -182,7 +182,7 @@ def evaluate(fit):
     return items
 
 
-def load(path):
+def _published(path):
     """Check the adjacent publication receipt. Do not execute code or follow stored paths."""
     path = Path(path)
     _require(path.name=='fit.json','Choose the published fit.json')
@@ -198,9 +198,68 @@ def load(path):
              marker['sha256']==fit['render']['frame'] and
              sorted(marker['fields']['installed'])==fit['render']['mounted'] and
              sorted(marker['makeup'])==fit['render']['makeup'],'Different DNA, materials or render')
+    assembly = fit['render'].get('assembly')
+    if assembly:
+        pose = fit['evidence']['mounted_pose']
+        expected = _digest(json.dumps(pose,sort_keys=True,allow_nan=False).encode())
+        _require(assembly==marker.get('assembly')==pose['assembly'] and marker.get('pose_sha256')==expected
+                 and not pose['holds'] and pose['collar']['count']==92 and pose['collar']['maximum_mm']<=.1
+                 and assembly['bound_layout']==fit['evidence']['body_sweep']['bound_layout']
+                 and pose['tracks']==fit['evidence']['standing']['tracks'], 'Missing posed collar or hand checks')
     frame = path.with_name('current.png')
     _require(frame.stat().st_size<=256*1024*1024 and _digest(frame.read_bytes())==marker['sha256'],
              'Changed published image')
     result = attach(fit,fit.get('evidence',{}),unavailable=fit.get('unavailable'))
     _require(result['queue']==fit.get('queue'),'Refresh the fit report after changing workers')
-    return dict(dna=fit['dna'],frame=marker['sha256'],items=result['queue'],unavailable=result['unavailable'])
+    return dict(dna=fit['dna'],frame=marker['sha256'],report=marker['fit_sha256'],items=result['queue'],unavailable=result['unavailable']),fit
+
+
+def load(path):
+    """Check the adjacent publication receipt. Do not execute code or follow stored paths."""
+    summary,_ = _published(path)
+    return summary
+
+
+def details(path, expected, item, *, source=0, search='', page=0, limit=8):
+    """Read one bounded page of real values. Keep the 64 MB report out of .blend state."""
+    summary,report = _published(path)
+    _require(expected==summary['report'],'Fit changed. Read the report again')
+    _require(item in summary['items'] and type(source) is int and type(page) is int
+             and page>=0 and type(limit) is int and 1<=limit<=30,'Invalid evidence request')
+    paths = summary['items'][item]['paths']
+    _require(0<=source<len(paths),'Unknown evidence source')
+    group = paths[source]
+    root = _value(report,group)
+    words = search.lower().split()
+    def values(value,prefix,depth):
+        _require(depth<50,'Excessive evidence nesting')
+        if isinstance(value,dict) and value:
+            for key,child in value.items():
+                yield from values(child,prefix+[str(key)],depth+1)
+        elif isinstance(value,list) and value:
+            if len(value)<=4 and all(type(v) in (float,int,bool) for v in value):
+                yield prefix,value
+            else:
+                for i,child in enumerate(value):
+                    yield from values(child,prefix+[str(i)],depth+1)
+        else:
+            yield prefix,value
+    rows = []
+    matches = 0
+    for parts,value in values(root,[],0):
+        label=' / '.join(parts) or group.split('/')[-1]
+        if isinstance(value,bool):
+            text='Yes' if value else 'No'
+        elif value is None:
+            text='Unobserved'
+        else:
+            text=str(value)
+        if words:
+            line=(label+' '+text).lower()
+            if not all(word in line for word in words):
+                continue
+        if page*limit<=matches<(page+1)*limit:
+            rows.append([label[:320],text[:360]])
+        matches+=1
+    return dict(item=item,group=group,source=source,search=search,rows=rows,matches=matches,
+                page=page,pages=(matches+limit-1)//limit,report=expected)

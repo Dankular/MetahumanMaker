@@ -303,6 +303,57 @@ class HandRegistration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'hand keys'):
             hand_pose(fitted,evidence)
 
+    def test_skinning_uses_pose_and_rest_of_the_measured_body(self):
+        import portrait_body_pose as pose
+        import tempfile
+        point=np.array([[0,0,0],[1,0,0],[0,1,0]],dtype='<f4')
+        with tempfile.TemporaryDirectory() as temp:
+            files={}
+            for name,data in [('points',point),('triangles',np.array([[0,1,2]],dtype='<i4')),
+                              ('weights',np.array([[i,0,1] for i in range(3)],dtype='<f4'))]:
+                (Path(temp)/('Body_'+name+'.bin')).write_bytes(data.tobytes())
+                files[name]=sha256(data.tobytes()).hexdigest()
+            root=dict(parent=None,xyz=[0.,0.,1.],xyzw=[0.,0.,0.,1.],scale=[1.]*3)
+            sample=dict(name='Body',files=files,bones=dict(root=root),live=dict(root=[0.,0.,2.,*root['xyzw'],*root['scale']]))
+            result=pose.posed(sample,temp,files['points'])
+            np.testing.assert_array_equal(result[1],point+[0.,0.,1.])
+            with self.assertRaises(ValueError):
+                pose.posed(sample,temp,'b'*64)
+            (Path(temp)/'Body_weights.bin').write_bytes(b'changed')
+            with self.assertRaises(ValueError):pose.posed(sample,temp,files['points'])
+
+    def test_open_forearm_rim_cannot_invert_a_distant_reach(self):
+        import portrait_body_pose as pose
+        samples=np.array([[.2,0.,.4],[2.,-7.,0.],[1.,1.,1.]])
+        bones=np.array([[-1.,-1.,-1.],[1.,1.,1.]])
+        result=pose.exterior_sign(samples,bones,np.array([-.05,-6.,-.001]))
+        np.testing.assert_array_equal(result,[-.05,6.,-.001])
+
+    def test_collar_follows_the_original_pairs_through_a_pose(self):
+        import portrait_body_pose as pose
+        body=np.array([[1.,0.,0.],[2.,0.,0.]])
+        face=body.copy()
+        match=pose.seam((face,face),(body,body),count=2)
+        self.assertEqual(match['maximum_mm'],0.)
+        # Nearest-neighbour reprojection on the posed surface would hide this swap.
+        swap=pose.seam((face,face[::-1]),(body,body),count=2)
+        self.assertAlmostEqual(swap['maximum_mm'],10.)
+        self.assertEqual(swap['above_05_mm'],2)
+        with self.assertRaises(ValueError):pose.seam((face,face),(body+3.,body),count=2)
+
+    def test_rig_record_validation_precedes_skin_changes(self):
+        import portrait_collar as collar
+        import struct
+        row=lambda tag,pos:struct.pack('>4sIII',tag,1,pos,5)
+        header=b'DNA'+bytes(4)+struct.pack('>I',2)
+        valid=header+row(b'defn',43)+row(b'geom',48)+bytes(10)
+        self.assertEqual(collar._directory(valid)[b'geom'][1],48)
+        bad=header+row(b'defn',43)+row(b'geom',47)+bytes(10)
+        with self.assertRaises(ValueError):collar._directory(bad)
+        with self.assertRaises(ValueError):collar._directory(valid[:-1])
+        packed=collar._encode([5,12],[.75,.25])
+        self.assertEqual(struct.unpack('>IffIHH',packed),(2,.75,.25,2,5,12))
+
     def test_native_standing_pose_keeps_new_rest_lengths(self):
         from unreal_portrait_assembly import standing_tracks
         import copy

@@ -42,4 +42,5 @@ jobs:
       - run: python tests/portrait_optics_validation.py
       - run: python tests/portrait_runtime.py
       - run: python tests/portrait_stage.py
+      - run: python tests/portrait_local_trials_regression.py
       - run: python tools/source_release.py --archive

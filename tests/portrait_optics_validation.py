@@ -10,6 +10,53 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'create_metahuman'))
 import portrait_optics as op
 import portrait_optics_nodes as nodes
+import portrait_eye_cycle as cycle
+
+
+class OpticalCycle(unittest.TestCase):
+    def test_motion_needs_two_measured_positions_and_unchanged_prediction(self):
+        fixed = dict(status='resolved',pixel=[10.,14.],predicted_px=[12.,14.],spread_px=.16)
+        moved = dict(fixed,pixel=[16.,14.],predicted_px=[18.,14.])
+        good = cycle.motion([fixed,fixed],[moved,moved])
+        self.assertEqual(good['delta_px'],[6.,0.])
+        self.assertTrue(good['within_half_pixel'])
+        self.assertEqual(cycle.motion([fixed,fixed],[moved,{}])['status'],'unresolved')
+        with self.assertRaises(ValueError):
+            cycle.motion([fixed,fixed],[fixed,moved])
+
+    def test_wet_edge_requires_two_stable_ridges_and_dry_control(self):
+        dry = np.full((2,32,71,3),78,np.uint8)
+        mask = np.ones(dry.shape[1:3],bool)
+        lower = np.full(mask.shape[1],16.5)
+        a = dry.copy()
+        a[:,16,3:-3,:] = 220
+        edge = cycle.wet_edge(a,dry,mask,lower)
+        self.assertEqual(edge['status'],'isolated')
+        self.assertEqual(edge['film']['doubled'],0)
+        self.assertEqual(edge['film']['offset_px'],0.)
+        self.assertEqual(cycle.wet_edge(a,a,mask,lower)['status'],'unresolved')
+        a[:,22,3:-3,:] = 210
+        self.assertGreater(cycle.wet_edge(a,dry,mask,lower)['film']['doubled'],40)
+        a[1] = dry[1]
+        self.assertEqual(cycle.wet_edge(a,dry,mask,lower)['repeat_disagreement'],1.)
+        self.assertNotEqual(cycle.paired(a,dry,mask)['status'],'changed')
+
+    def test_texture_transfer_rejects_occlusion_and_tracks_both_partitions(self):
+        y,x = np.indices((176,176))
+        sensor = (np.stack((x,y),axis=-1)-87.5)/9.
+        def capture(yaw):
+            xy,visible,_,_ = op.trace(sensor,yaw)
+            radius = np.linalg.norm(xy,axis=-1)
+            texture = 61.+19.*np.cos(8.*xy[...,0])+13.*np.sin(9.*xy[...,1])
+            pair = np.broadcast_to(texture[None,:,:,None],(2,176,176,3)).astype(np.uint8)
+            return pair,dict(camera_basis=op.frame(yaw),origin=[88.,88.],pitch=9.,
+                             valid=visible&(radius<5.2)&(radius>1.3))
+        a,p = capture(-19.)
+        b,q = capture(18.)
+        report = cycle.transfer(a,b,p,q)
+        self.assertTrue(all(v['status']=='refracted' for v in report.values()))
+        q['valid'][:] = False
+        self.assertTrue(all(v['status']=='insufficient' for v in cycle.transfer(a,b,p,q).values()))
 
 
 def reference():

@@ -403,6 +403,7 @@ class CM_OT_inspect_portrait_fit(bpy.types.Operator):
         from . import portrait_queue
         settings = context.scene.cm_face_review
         settings.fit_summary = ''
+        settings.fit_detail = ''
         try:
             path = bpy.path.abspath(settings.fit_report)
             summary = portrait_queue.load(path)
@@ -411,6 +412,67 @@ class CM_OT_inspect_portrait_fit(bpy.types.Operator):
             self.report({'ERROR'},str(exc))
             return {'CANCELLED'}
         return {'FINISHED'}
+
+
+class CM_OT_portrait_measurements(bpy.types.Operator):
+    bl_idname = 'cm.portrait_measurements'
+    bl_label = 'Inspect measurements'
+    bl_description = 'Read the selected local measurements for this work item'
+
+    source:IntProperty(min=0)
+    page:IntProperty(min=0)
+
+    def execute(self, context):
+        from . import portrait_queue
+        settings=context.scene.cm_face_review
+        try:
+            file=bpy.path.abspath(settings.fit_report)
+            report=json.loads(settings.fit_summary)['report']
+            values=portrait_queue.details(file,report,settings.fit_item,source=self.source,
+                                          search=settings.fit_search,page=self.page)
+            settings.fit_detail=json.dumps(values,allow_nan=False)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,IndexError,RecursionError) as exc:
+            settings.fit_detail=''
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+def _draw_measurements(body,settings,snapshot,row):
+    from .guided import text
+    values=json.loads(settings.fit_detail or '{}')
+    current=(values.get('item')==settings.fit_item and values.get('report')==snapshot['report'])
+    source=values['source'] if current else 0
+    line=body.row(align=True)
+    line.prop(settings,'fit_search',text='',icon='VIEWZOOM')
+    line.operator('cm.portrait_measurements',text='Find').source=source
+    detail=body.column(align=True)
+    for i,key in enumerate(row['paths']):
+        op=detail.operator('cm.portrait_measurements',text=key,icon='PRESET',
+                           depress=bool(current and i==source))
+        op.source=i
+    if not current or settings.fit_search!=values['search']:
+        return
+    box=body.box()
+    if not values['matches']:
+        text(box,'No matches in this measurement group')
+        return
+    panel=box.row(align=True)
+    page=values['page']
+    def button(icon,index):
+        cell=panel.row(align=True)
+        cell.enabled=0<=index<values['pages']
+        op=cell.operator('cm.portrait_measurements',text='',icon=icon)
+        op.source=source
+        op.page=max(index,0)
+    button('TRIA_LEFT',page-1)
+    panel.label(text=f"{page+1} / {values['pages']}     {values['matches']} values")
+    button('TRIA_RIGHT',page+1)
+    for label,value in values['rows']:
+        block=box.column(align=True)
+        text(block,label)
+        text(block,value)
+        box.separator(factor=.35)
 
 
 def _fit_items():
@@ -440,9 +502,7 @@ def _draw_fit(layout,settings):
     if row['missing']:
         text(body,'Needs review   '+', '.join(row['missing']))
     if row['paths']:
-        detail=body.column(align=True)
-        for key in row['paths']:
-            detail.label(text=key,icon='DOT')
+        _draw_measurements(body,settings,snapshot,row)
     if snapshot['unavailable']:
         text(body,'Missing reports   '+', '.join(sorted(snapshot['unavailable'])))
 
@@ -451,6 +511,8 @@ class CM_FaceReviewSettings(bpy.types.PropertyGroup):
     fit_report:StringProperty(name='Maker fit.json',subtype='FILE_PATH',options={'SKIP_SAVE'},
                               update=lambda self,context:setattr(self,'fit_summary',''))
     fit_summary:StringProperty(options={'SKIP_SAVE','HIDDEN'})
+    fit_detail:StringProperty(options={'SKIP_SAVE','HIDDEN'})
+    fit_search:StringProperty(name='Search measurements',options={'SKIP_SAVE'},maxlen=180)
     fit_item:EnumProperty(name='Work item',items=_fit_items(),options={'SKIP_SAVE'})
     receipt:StringProperty(options={'HIDDEN'})
     result:StringProperty(options={'HIDDEN'})
@@ -689,7 +751,7 @@ def draw(layout,context):
 def register():
     global _SHUTTING
     _SHUTTING=False
-    for cls in (native_face_mixer.CM_FaceMixerControl,native_face_mixer.CM_OT_native_face_mixer,CM_FaceReviewSettings,CM_OT_inspect_portrait_fit,CM_OT_native_face_review):bpy.utils.register_class(cls)
+    for cls in (native_face_mixer.CM_FaceMixerControl,native_face_mixer.CM_OT_native_face_mixer,CM_FaceReviewSettings,CM_OT_inspect_portrait_fit,CM_OT_portrait_measurements,CM_OT_native_face_review):bpy.utils.register_class(cls)
     bpy.types.Scene.cm_face_review=PointerProperty(type=CM_FaceReviewSettings)
     if detach not in bpy.app.handlers.load_pre:bpy.app.handlers.load_pre.append(detach)
     if loaded not in bpy.app.handlers.load_post:bpy.app.handlers.load_post.append(loaded)
@@ -705,4 +767,4 @@ def unregister():
         if callback in handler:handler.remove(callback)
     if not _JOB or not _JOB.get('thread') or not _JOB['thread'].is_alive():_close_remote()
     del bpy.types.Scene.cm_face_review
-    for cls in (CM_OT_native_face_review,CM_OT_inspect_portrait_fit,CM_FaceReviewSettings,native_face_mixer.CM_OT_native_face_mixer,native_face_mixer.CM_FaceMixerControl):bpy.utils.unregister_class(cls)
+    for cls in (CM_OT_native_face_review,CM_OT_portrait_measurements,CM_OT_inspect_portrait_fit,CM_FaceReviewSettings,native_face_mixer.CM_OT_native_face_mixer,native_face_mixer.CM_FaceMixerControl):bpy.utils.unregister_class(cls)

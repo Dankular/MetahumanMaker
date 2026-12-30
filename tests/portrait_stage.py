@@ -185,7 +185,19 @@ class FitStage(unittest.TestCase):
                                fields=dict(version=v,installed=['iris_normal.R']))
                 marker.write_text(json.dumps(receipt),encoding='utf-8')
             publish()
-            self.assertEqual(queue.load(path)['items'],tasks)
+            summary = queue.load(path)
+            self.assertEqual(summary['items'],tasks)
+            report = summary['report']
+            page = queue.details(path,report,'L20',limit=2,page=1)
+            self.assertEqual(len(page['rows']),2)
+            self.assertEqual(page['page'],1)
+            selected = queue.details(path,report,'L20',search='FILEs 12')
+            self.assertEqual(selected['rows'],[['files','12']])
+            for bad in [dict(source=-1),dict(source=12),dict(page=-1),dict(limit=10000)]:
+                with self.assertRaises(ValueError):
+                    queue.details(path,report,'L20',**bad)
+            with self.assertRaisesRegex(ValueError,'Fit changed'):
+                queue.details(path,'0'*64,'L20')
             image.write_bytes(b'other image')
             with self.assertRaisesRegex(ValueError,'image'):
                 queue.load(path)

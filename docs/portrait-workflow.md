@@ -16,6 +16,8 @@ A local host with calibrated DNA, native groom archives, cosmetic masks and simu
 
 Open **Review Unreal Face → Portrait Fit Report**. Choose the published `fit.json` beside `current.png` and `receipt.json`. Click **Read Fit Report** and select any item from L01 through L30. This works without an active Unreal connection. Reread the report after rendering. The panel verifies the image, fit, DNA, mounted layers and receipt before displaying a snapshot.
 
+Click a measurement group to inspect the actual values in pages of eight. Enter words in the search box and click **Find**. For example, on L21 select `evidence/mounted_pose` and enter `collar maximum_mm` to see the largest gap after posing. Each read checks the image and receipt again. Reread the report if the render has changed. Only the displayed page is held with the panel.
+
 Each item shows the source of the evidence. A measured result may include a failed trial. A mounted result identifies the part actually read back on the character. Neither is automatic visual approval. Compare the indicated stations against their repeat captures. Original character regressions, fresh stock builds, measurements on the current face and tests on the source body have different identities.
 
 `portrait_queue.attach` joins validated host reports with the fitted stage. Provide only current exposures and their measurements. List missing or stale reports in `unavailable`. Keep rejected results for diagnosis. Recompute the item display after `verify_capture`. Keep raw images and mesh caches in the character workspace.
@@ -37,6 +39,13 @@ Run the paired baseline, candidate and restored exposures on the same actor. Sto
 - **Moving detail** — `portrait_motion` compares directional normal slopes and root motion across released and posed samples. Only controls verified by held-out movement in the measured region enter `unreal_portrait.motion_profile`. Bind the resulting gains to the active material and pose. Do not calibrate a second time on the already adjusted output.
 - **Body** — `portrait_body.request` requires independent pose evidence and a user-selected direction for the model. Measure the installed constraint response on an isolated body and evaluate `estimate` inside the sampled range. Call `bind_collar` with the native neck, body, rest pivots and original face to preserve the fitted identity across eight levels. Use `replay` to reproduce the actual solver history on a fresh copy. `check_import` requires the same body, every neck weld, protected face points and joint span after native reimport. A hip joint span provides no circumference or soft-tissue thickness. Drop the earlier preview scale tracks when using a calibrated body. Validate internal meshes and clothing again.
 - **Hands** — `portrait_hands` fits finger tracks to registered observations, holds back the fingertips and checks palms and forearms against the posed body surface. `unreal_portrait_render.hand_pose` separates trial rotations from a verified fit. Recheck wrist drift after solving a contact. Use a private animation sequence and verify the active instance.
+
+## Verifying the assembled character
+
+1. Check both the rest seam and the moving seam. `portrait_collar` pairs evaluated body weights with the corresponding neck vertices at LOD 0. Keep all other skin rows and all protected bind transforms intact. Retain the original DNA and fingerprint the new binding separately. The other detail levels require their own motion tests.
+2. Use `portrait_body_pose` for the standing pose. Measure both hands against the posed body at several arm settings, including the return to neutral. Apply any clearance limit only to the same body and pose. A finger rotation can transfer independently of a photo's wrist position. Store the observation used for each hand. Treat the studio stance as a separate composition.
+3. Bind the animation to the assembled actor. `unreal_portrait_assembly` checks the current body, head, controls and material instances. Save the posed seam, animation tracks and assembly proof with the image. A collar correction can change the camera registration. Recheck the fitted views.
+4. For a highlight test, have `portrait_lobes` compare both the beauty images and the registered surface buffers. Verify the albedo separately. A difference in the colour buffer invalidates a roughness-only comparison.
 
 ## Building the native identity and its cosmetic layers
 

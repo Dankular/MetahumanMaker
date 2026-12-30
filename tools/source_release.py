@@ -37,6 +37,7 @@ PUBLIC_FILES = (
     'tests/portrait_optics_validation.py',
     'tests/portrait_runtime.py',
     'tests/portrait_stage.py',
+    'tests/portrait_local_trials_regression.py',
     'tests/blender_portrait.py',
     'tests/blender_portrait_transport.py',
     'docs/portrait-workflow.md', 'docs/likeness-queue.md', 'docs/portrait-review.md', 'docs/quickstart.md', 'docs/release-notes.md', 'tests/release_source.py',

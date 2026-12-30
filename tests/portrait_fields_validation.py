@@ -12,6 +12,71 @@ import portrait_fields as fields
 import portrait_fields_strain as strain
 import portrait_skin as skin
 import portrait_transport as transport
+import portrait_lobes as lobes
+
+
+class DirectionalLip(unittest.TestCase):
+    def test_native_signed_layer_is_axial_bounded_and_reversible(self):
+        y,x = np.indices((64,96))
+        keep = (x>14).astype(np.float32)
+        old = np.zeros(x.shape+(3,),np.float32)
+        old[...,2] = .0123
+        old[...,:2] = .005
+        combined = np.full(x.shape+(4,),.5,np.float32)
+        combined[...,0] += .035*np.cos(x*1.6)
+        combined[...,1] += .031*np.sin(y*1.7)
+        axis = np.stack((np.ones_like(keep),keep*0.,.21*keep),axis=2)
+        layers = dict(tangent=axis,lip_outer=(y>38)*keep,lip_wet=(y<23)*keep,support=keep)
+        before = old.copy()
+        result = lobes.native_lipline(layers,combined,old)
+        np.testing.assert_array_equal(old,before)
+        np.testing.assert_array_equal(result[...,2],old[...,2])
+        np.testing.assert_array_equal(result[23:39],old[23:39])
+        np.testing.assert_array_equal(result[:,:15],old[:,:15])
+        enabled = (x>14)&((y>38)|(y<23))
+        raw = combined[enabled,:2]-.5
+        trial = raw+(result[enabled,:2]-old[enabled,:2])
+        gain = np.linalg.norm(trial,axis=0)/np.linalg.norm(raw,axis=0)
+        self.assertLess(float(gain[0]),.95)
+        self.assertGreater(float(gain[1]),1.05)
+        axis[...,:2] *= -1.
+        np.testing.assert_array_equal(lobes.native_lipline(layers,combined,old),result)
+        np.testing.assert_array_equal(lobes.native_lipline(layers,combined,old,strength=0.),old)
+        axis[3,25,0] = 0.
+        with self.assertRaises(ValueError):
+            lobes.native_lipline(layers,combined,old)
+
+    def test_pose_axes_require_pose_specific_measured_strain(self):
+        y,x = np.indices((64,96))
+        weight = np.ones_like(x,np.float32)
+        height = np.random.default_rng(31).standard_normal(x.shape).astype('f')*.015
+        strain = np.zeros(x.shape+(3,),np.float32)
+        data = dict(support=weight.copy(),cosmetic=weight)
+        data['support'][:,15:20] = 0.
+        a = lobes.pose_axis(data,height,strain,weight)
+        strain[...,0] = .12
+        strain[...,1] = -.11
+        b = lobes.pose_axis(data,height,strain,weight)
+        self.assertEqual(float(np.max(b[:,15:20,2])),0.)
+        self.assertGreater(int(np.sum(np.abs(a[...,2]-b[...,2])>.002)),100)
+        with self.assertRaises(ValueError):
+            lobes.pose_axis(data,height,strain[:,:-1],weight)
+
+    def test_registered_without_highlight_is_held_even_if_diffuse_sign_passes(self):
+        row = dict(samples=512,agreement=.97,shifted=.53,visible=['left'],
+                   signed=dict(lambert=['sweep'],half_vector=['left','sweep']))
+        rows = {p:{f'lip_{band}_{s}':row.copy() for s in 'LR' for band in ('outer','wet')}
+                for p in ('neutral','smile')}
+        self.assertEqual(lobes.decision(rows,clean=True,restored=True)['status'],'review')
+        self.assertEqual(lobes.decision(rows,clean=False,restored=True)['status'],'hold')
+        self.assertEqual(lobes.decision(rows,clean=True,restored=False)['status'],'hold')
+        rows['smile']['lip_outer_L']['signed'] = dict(lambert=['left','sweep'])
+        rows['neutral']['lip_wet_R']['shifted'] = .92
+        result = lobes.decision(rows,clean=True,restored=True)
+        self.assertEqual(result['status'],'hold')
+        self.assertEqual(result['unregistered'],['neutral.lip_wet_R'])
+        self.assertEqual(result['unresolved_highlights'],['smile.lip_outer_L'])
+        self.assertFalse(result['applied'])
 
 
 class Surface(unittest.TestCase):
