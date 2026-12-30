@@ -12,6 +12,22 @@ Use this fork's source for the portrait tools. The upstream release predates the
 
 A local host with calibrated DNA, native groom archives, cosmetic masks and simulation caches can use the same workers for the full portrait stage. A base Blender installation has no access to another project's private fitting records. A missing measurement remains open.
 
+## Inspect a published fit
+
+Open **Review Unreal Face → Portrait Fit Report**. Choose the published `fit.json` beside `current.png` and `receipt.json`. Click **Read Fit Report** and select any item from L01 through L30. This works without an active Unreal connection. Reread the report after rendering. The panel verifies the image, fit, DNA, mounted layers and receipt before displaying a snapshot.
+
+Each item shows the source of the evidence. A measured result may include a failed trial. A mounted result identifies the part actually read back on the character. Neither is automatic visual approval. Compare the indicated stations against their repeat captures. Original character regressions, fresh stock builds, measurements on the current face and tests on the source body have different identities.
+
+`portrait_queue.attach` joins validated host reports with the fitted stage. Provide only current exposures and their measurements. List missing or stale reports in `unavailable`. Keep rejected results for diagnosis. Recompute the item display after `verify_capture`. Keep raw images and mesh caches in the character workspace.
+
+`portrait_pipeline.reviewed_pose` replays inspected choices against the exact original camera and pose. It can combine a primary cheek change with a verified iris setting, or a separately registered profile camera with a supported local throat change. The capture checks both irises and the final pose fingerprint. A missed measurement, altered weight or changed condition is grounds to repeat a trial.
+
+- **Brows**. `portrait_appearance.release_brow` checks a rollback against every protected point. If it would move the inner brow, `brow_infill` selects individual donor hairs on the fitted skin. Verify the hidden and visible groom on the same actor. Retain the brightness detector warning if the inner peak is noisy. `groom_choice` requires independent tracking and explicit visual inspection for that case.
+- **Lids**. `portrait_pipeline.lid_geometry` matches each tracked eyelid point to the control mesh. It measures the same vertex after posing and preserves discrepancies with redetected landmarks. Occlusion, a moved upper margin or disagreement with rendered edge motion holds that side.
+- **Iris**. `portrait_reflections` records each sector, clipped glints and scleral brightness. `iris_colour` permits a common saturation trial only with an improvement in the primary and each separate support view, no resolved loss, and matching original and restored controls. A different exposure needs independent evidence.
+- **Lips**. `portrait_appearance.support_lips` verifies two independent anchors, upper and lower colours and the restored cosmetic stack. The selected strength applies just to the registered support view.
+- **Contacts**. `portrait_anatomy_articulation.fit_hips` aligns the femoral heads and sockets while protecting the knees. `portrait_anatomy_transfer` can move adjacent tissue with the same deformation. Check all surrounding contacts and exterior crossings. Passing the socket tests alone cannot authorize a whole-body change.
+
 ## Building the native identity and its cosmetic layers
 
 A calibrated host can call `portrait_dna_writer.columns` on its installed 22-region patch vector, fit just those coefficients, then call `assemble` with its reader, basis, parent, solved step, skin topology, anchors and bind transforms. The writer transfers geometry across the facial meshes and detail levels and verifies the result before returning bytes. Persist the solver inputs with the original parent. Only reuse a previous fitted step if `reusable_step` verifies every coefficient and the solver identity. Keep proposals separate from the saved character.
@@ -25,14 +41,16 @@ A calibrated host can call `portrait_dna_writer.columns` on its installed 22-reg
 Pass zero-argument functions for your own data sources. The host owns the editor transaction. The workers read geometry in centimetres and report import error in millimetres. Portrait image residuals use the camera's pixel grid.
 
 ```python
-from create_metahuman import portrait_pipeline
+from create_metahuman import portrait_pipeline, portrait_queue
 
 fit = portrait_pipeline.prepare(
     plan, native_readback, maps=bake_materials,
     correctives=project_controls, runtime=check_rig,
 )
+fit = portrait_queue.attach(fit, verified_reports, unavailable=missing_reports)
 capture = render_verified_preview(fit)
 fit["render"] = portrait_pipeline.verify_capture(fit, capture)
+fit["queue"] = portrait_queue.evaluate(fit)
 ```
 
 - `plan` names the parent and candidate DNA by SHA-256. `native_readback` ties the native mesh, source, LOD count and layout digest to that plan. The stage rejects an unchanged head, a different mesh or a moved collar.

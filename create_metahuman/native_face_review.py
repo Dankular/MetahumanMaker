@@ -103,6 +103,7 @@ PORTRAIT_CONTROLS = {
     'wet': ('Corneal Highlights', 1., 0., 3.),
     'depth': ('Iris Refraction Depth', 1., 0., 2.),
     'iris': ('Iris Scale', 1., .75, 1.25),
+    'iris_saturation': ('Iris Saturation', 1., .45, 1.85),
     'pupil': ('Pupil Dilation', 1., .25, 2.),
     'softness': ('Limbal Softness', 1., .25, 2.),
     'ring': ('Limbal Tint', 1., .25, 1.5),
@@ -393,7 +394,64 @@ def loaded(*_):
         except (OSError,ValueError) as error:scene.cm_face_review.status=str(error)
 
 
+class CM_OT_inspect_portrait_fit(bpy.types.Operator):
+    bl_idname = 'cm.inspect_portrait_fit'
+    bl_label = 'Read Fit Report'
+    bl_description = 'Verify the local Maker report against the render and its receipt'
+
+    def execute(self, context):
+        from . import portrait_queue
+        settings = context.scene.cm_face_review
+        settings.fit_summary = ''
+        try:
+            path = bpy.path.abspath(settings.fit_report)
+            summary = portrait_queue.load(path)
+            settings.fit_summary = json.dumps(summary,allow_nan=False)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+def _fit_items():
+    from . import portrait_queue
+    return [(key,key+'  '+v['name'],v['steps']) for key,v in
+            portrait_queue.evaluate(dict(parent=None,dna=None)).items()]
+
+
+def _draw_fit(layout,settings):
+    header,body = layout.panel('cm_portrait_results',default_closed=True)
+    header.label(text='Portrait Fit Report',icon='FILE_TEXT')
+    if body is None:
+        return
+    body.prop(settings,'fit_report',text='')
+    body.operator('cm.inspect_portrait_fit',icon='FILE_REFRESH')
+    if not settings.fit_summary:
+        return
+    from .guided import text
+    snapshot = json.loads(settings.fit_summary)
+    row = snapshot['items'][settings.fit_item]
+    body.label(text='DNA '+snapshot['dna'][:10]+'   Frame '+snapshot['frame'][:10])
+    body.prop(settings,'fit_item',text='')
+    body.label(text=row['state'].capitalize()+'  /  '+row['scope'])
+    if row['active']:
+        text(body,'In the render   '+', '.join(row['active']))
+    text(body,row['steps'])
+    if row['missing']:
+        text(body,'Needs review   '+', '.join(row['missing']))
+    if row['paths']:
+        detail=body.column(align=True)
+        for key in row['paths']:
+            detail.label(text=key,icon='DOT')
+    if snapshot['unavailable']:
+        text(body,'Missing reports   '+', '.join(sorted(snapshot['unavailable'])))
+
+
 class CM_FaceReviewSettings(bpy.types.PropertyGroup):
+    fit_report:StringProperty(name='Maker fit.json',subtype='FILE_PATH',options={'SKIP_SAVE'},
+                              update=lambda self,context:setattr(self,'fit_summary',''))
+    fit_summary:StringProperty(options={'SKIP_SAVE','HIDDEN'})
+    fit_item:EnumProperty(name='Work item',items=_fit_items(),options={'SKIP_SAVE'})
     receipt:StringProperty(options={'HIDDEN'})
     result:StringProperty(options={'HIDDEN'})
     status:StringProperty()
@@ -494,6 +552,7 @@ class CM_OT_native_face_review(bpy.types.Operator):
 def draw(layout,context):
     g=context.scene.cm_face_review;header,box=layout.panel('cm_native_face_review',default_closed=True);header.label(text='Review Unreal Face',icon='ARMATURE_DATA')
     if box is None:return
+    _draw_fit(box,g)
     row=box.row();row.enabled=not running();row.operator('cm.native_face_review',text='Use Selected Unreal Character',icon='EYEDROPPER').action='START'
     state=result(g)
     if state.get('mode')=='ACTIVE':
@@ -630,7 +689,7 @@ def draw(layout,context):
 def register():
     global _SHUTTING
     _SHUTTING=False
-    for cls in (native_face_mixer.CM_FaceMixerControl,native_face_mixer.CM_OT_native_face_mixer,CM_FaceReviewSettings,CM_OT_native_face_review):bpy.utils.register_class(cls)
+    for cls in (native_face_mixer.CM_FaceMixerControl,native_face_mixer.CM_OT_native_face_mixer,CM_FaceReviewSettings,CM_OT_inspect_portrait_fit,CM_OT_native_face_review):bpy.utils.register_class(cls)
     bpy.types.Scene.cm_face_review=PointerProperty(type=CM_FaceReviewSettings)
     if detach not in bpy.app.handlers.load_pre:bpy.app.handlers.load_pre.append(detach)
     if loaded not in bpy.app.handlers.load_post:bpy.app.handlers.load_post.append(loaded)
@@ -646,4 +705,4 @@ def unregister():
         if callback in handler:handler.remove(callback)
     if not _JOB or not _JOB.get('thread') or not _JOB['thread'].is_alive():_close_remote()
     del bpy.types.Scene.cm_face_review
-    for cls in (CM_OT_native_face_review,CM_FaceReviewSettings,native_face_mixer.CM_OT_native_face_mixer,native_face_mixer.CM_FaceMixerControl):bpy.utils.unregister_class(cls)
+    for cls in (CM_OT_native_face_review,CM_OT_inspect_portrait_fit,CM_FaceReviewSettings,native_face_mixer.CM_OT_native_face_mixer,native_face_mixer.CM_FaceMixerControl):bpy.utils.unregister_class(cls)

@@ -10,6 +10,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'create_metahuman'))
 import portrait_anatomy as anatomy
+import portrait_anatomy_articulation as hip
+import portrait_anatomy_transfer as transfer
 import portrait_anatomy_constraints as support
 import portrait_anatomy_ue as stage
 
@@ -139,6 +141,85 @@ class Geometry(unittest.TestCase):
         self.assertEqual(result['inversions_by_frame'], [0, 0])
         poses[1, 3, 2] = -.1
         self.assertEqual(run('simulation', cages={'region': cage})['cages']['region']['inversions_by_frame'], [0, 1])
+
+
+@unittest.skipUnless(IGL and importlib.util.find_spec('scipy'), 'Install geometry dependencies')
+class Articulation(unittest.TestCase):
+    def setUp(self):
+        from scipy.spatial import ConvexHull
+        # A spherical head displaced in the rest scan. The distal ring stays
+        # at the rig's knee. Only boundary vertices are supplied.
+        center = np.array([.15, -.1, .02])
+        points = np.vstack([np.eye(3), -np.eye(3)[:2],
+                            np.array([[1., 1., 1.]]) / np.sqrt(3.)]) + center
+        ring = np.array([[.25, 0, -10.], [-.25, 0, -10.], [0., .25, -10.], [0., -.25, -10.]])
+        v = np.vstack([points, ring])
+        hull = ConvexHull(v)
+        f = hull.simplices.copy()
+        a, b, c = v[f].transpose(1, 0, 2)
+        back = (np.cross(b - a, c - a) * hull.equations[:, :3]).sum(1) < 0.
+        f[back] = f[back, ::-1]
+        t = np.stack([np.eye(4)] * 3)
+        self.args = dict(support_radius_cm=1.5, loss_scale_cm=.1, socket_dilation=0.,
+                         max_area_change=.28, min_normal_cos=.9)
+        self.sides = {'first': dict(femur=(v, f), joint_cm=[0.]*3, knee_cm=[0., 0., -10.],
+                                    socket={'rim': (POINTS + [2., 0., 0.], TRIANGLES)},
+                                    femur_to_world=t.copy(), pelvis_to_world=t)}
+
+    def test_registration_is_bounded_and_preserves_input_order(self):
+        source = self.sides['first']['femur'][0].copy()
+        fitted, metrics = hip.fit_hips(self.sides, **self.args)
+        v = fitted['first']['femur'][0]
+        np.testing.assert_array_equal(source, self.sides['first']['femur'][0])
+        np.testing.assert_array_equal(source[-4:], v[-4:])
+        np.testing.assert_allclose(metrics['first']['centre_cm'], [.15, -.1, .02], atol=1e-6)
+        self.assertAlmostEqual(metrics['first']['radius_cm'], 1.)
+        json.dumps(metrics, allow_nan=False)
+        for controls in (dict(max_area_change=1e-8), dict(support_radius_cm=.1),
+                         dict(socket_dilation=-.1)):
+            with self.assertRaises(ValueError):
+                hip.fit_hips(self.sides, **dict(self.args, **controls))
+
+    def test_shared_field_transfers_without_changing_stationary_points(self):
+        fixed = POINTS + [0., 0., 10.]
+        source = np.vstack([POINTS, fixed])
+        faces = np.vstack([TRIANGLES, TRIANGLES + 4])
+        fitted, extra, y, checks = transfer.transfer_hips(
+            self.sides, pelvic_neighbors={'base': (POINTS, TRIANGLES)},
+            tissue=(source, faces), **self.args)
+        np.testing.assert_array_equal(y[4:], fixed)
+        np.testing.assert_allclose(y[:4], extra['base'][0])
+        self.assertGreater(np.linalg.norm(y[:4] - POINTS), 0.)
+        self.assertIn('first', fitted)
+        json.dumps(checks, allow_nan=False)
+
+    def test_projection_limits_a_thin_surface_and_leaves_other_islands_fixed(self):
+        v = np.vstack([POINTS, POINTS + 2.])
+        y = v.copy()
+        y[1, 0] *= 1.5
+        out, receipt = transfer._repair(v, y, np.vstack([TRIANGLES, TRIANGLES + 4]), .28, .9)
+        self.assertGreater(receipt['projected_vertices'], 0)
+        self.assertLessEqual(receipt['area_max'], 1.28)
+        self.assertGreater(receipt['normal_min'], .9)
+        np.testing.assert_array_equal(out[4:], v[4:])
+        with self.assertRaises(ValueError):
+            transfer._repair(v, y, np.array([[0, 0, 1]]), .28, .9)
+
+    @unittest.skipUnless(importlib.util.find_spec('ipctk'), 'Install IPC Toolkit')
+    def test_sweeps_only_named_paths_and_reports_intermediate_collision(self):
+        fitted, _ = hip.fit_hips(self.sides, **self.args)
+        kwargs = dict(names=['start', 'one', 'two'], paths=[['start', 'one'], ['start', 'two']],
+                      margin_mm=0.)
+        self.assertTrue(hip.check_hips(self.sides, fitted, **kwargs)['pairs_verified'])
+        self.sides['first']['femur_to_world'][1, 0, 3] = 5.
+        trial = hip.check_hips(self.sides, fitted, **kwargs)
+        self.assertFalse(trial['pairs_verified'])
+        row = trial['sides']['first']['rim']
+        self.assertFalse(any(q['holds'] for q in row['after'].values()))
+        self.assertTrue(row['sweeps'][0]['uncertified'])
+        self.assertFalse(row['sweeps'][1]['uncertified'])
+        with self.assertRaises(ValueError):
+            hip.check_hips(self.sides, fitted, **dict(kwargs, paths=[['start', 'one']]))
 
 
 class Deformation(unittest.TestCase):

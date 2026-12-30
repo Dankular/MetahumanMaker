@@ -11,6 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'create_metahuman'))
 import portrait_fit as fit
 import portrait_fit_surface as surface
 import portrait_profile as profile
+import portrait_appearance as appearance
 
 
 def camera():
@@ -30,6 +31,123 @@ def receipt(v):
 def paired():
     return dict(reference=[0.,0.],control=[4.,5.],repeat=[4.1,5.1],
                 candidate=[2.,3.],again=[2.1,3.1])
+
+
+class RegisteredPigment(unittest.TestCase):
+    def fixture(self):
+        import hashlib
+
+        def stamp(item):
+            return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+
+        before = dict(lipUpper=.8, lipLower=.9, linerL=.7)
+        after = dict(before, lipUpper=.72, lipLower=.81)
+        row = dict(view=dict(role="support"), makeup=dict(zones=before), dna="child")
+        b = dict(row=stamp(row), camera=stamp(row["view"]), parent="source", dna="child",
+                 index=1, source="ref", fields="v1", scale=.9, original=before, candidate=after)
+        labels = ("control", "repeat", "candidate", "again", "restore")
+        lips = ("lowerLip", "upperLip")
+        targets = {k:dict(observed=True, reference=[115., 55., 45.]) for k in lips}
+        paired = dict(reference="ref", camera=b["camera"], optical=dict(
+            measured=dict(display_rgb=targets), camera=dict(matched=True, stable=dict(mouth=True))))
+        fit = dict(parent="source", dna="child", materials=dict(version="v1"),
+                   correctives=dict(registered=dict(support_1=paired)))
+        groups = lips+("nose", "underEyeL", "underEyeR", "cheekL", "cheekR")
+        source = {k:dict(hits=20, pixels=20, affected=20 if k in lips else 0) for k in groups}
+        ctrl, change = [100., 30., 20.], [118., 45., 35.]
+        station = {k:dict(rgb=[ctrl, ctrl, change, change, ctrl] if k in lips else [ctrl]*5) for k in groups}
+        trial = dict(status="trial_only", geometry_change=False, binding=b, token=stamp(b),
+                     observations=dict(control=deepcopy(source), repeat=deepcopy(source)))
+        report = dict(trial=trial, dna="child", version="v1", restored=True, locked=True, applied=False,
+                      frames={"lip_"+k:stamp(k) for k in labels}, captures=list(labels),
+                      layers={k:dict(after if k in labels[2:4] else before) for k in labels},
+                      stations=dict(control=deepcopy(station), repeat=deepcopy(station)))
+        return fit, row, report
+
+    def test_support_only_signed_pigment(self):
+        fit, row, report = self.fixture()
+        result = appearance.support_lips(fit, row, 1, report)
+        self.assertEqual(result["controls"], {"lips":.9})
+        self.assertIn("repeat/lowerLip/R", result["crossed"])
+        self.assertIsNone(appearance.support_lips(fit, row, 0, report))
+        report["layers"]["again"]["linerL"] = .6
+        with self.assertRaises(ValueError):
+            appearance.support_lips(fit, row, 1, report)
+
+    def test_disagreeing_channel_spill_and_incomplete_restore(self):
+        for region, frame in (("lowerLip", 2), ("cheekL", 3), ("upperLip", 4)):
+            fit, row, report = self.fixture()
+            report["stations"]["repeat"][region]["rgb"][frame] = [95., 42., 39.]
+            self.assertIsNone(appearance.support_lips(fit, row, 1, report))
+        fit, row, report = self.fixture()
+        report["trial"]["observations"]["control"]["nose"]["affected"] = 1
+        self.assertIsNone(appearance.support_lips(fit, row, 1, report))
+
+
+class BrowRelease(unittest.TestCase):
+    def request(self):
+        name = "FACIAL_R_12IPV_ForeheadMid17"
+        xyz = np.zeros((10, 3))
+        motion = xyz.copy()
+        motion[:6, 1] = -.1
+        samples = {
+            k: dict(indices=np.tile([j, j+1, j+2], (17, 1)),
+                    weights=np.tile([.1, .2, .7], (17, 1)))
+            for k, j in (("outer", 0), ("crest", 3), ("inner", 6))}
+        return dict(side="R", camera=dict(camera(), trust=1.), vertices=xyz,
+                    frames=[dict(id=str(j), axis=[0., 1.], hits=samples,
+                                 heights=dict(outer=90.+.1*j, crest=91., inner=86.)) for j in (1, 2)],
+                    reference=dict(outer=97., crest=97.), original={},
+                    layer=dict(tag="brow.R", joint_offsets={name: [0., .1, 0.]}),
+                    response={name: motion}, current={name: [0., .1, 0.]},
+                    protect=[9], allowed={name})
+
+    def test_only_protected_rollback_can_reach_trial(self):
+        data = self.request()
+        result = appearance.release_brow(**data)
+        self.assertEqual(result["status"], "trial_only")
+        self.assertEqual(result["joint_offsets"], {})
+        self.assertFalse(result["native_verified"])
+        self.assertEqual(len(data["current"]), 1)
+        np.testing.assert_allclose(np.array(result["gain"])[:, 0], 4.)
+        motion = next(iter(data["response"].values()))
+        for i in (6, 9):
+            motion[i, 0] = .005
+            self.assertEqual(appearance.release_brow(**data)["status"], "held")
+            motion[i, 0] = 0.
+        data["allowed"] = set()
+        self.assertEqual(appearance.release_brow(**data)["status"], "held")
+
+    def test_infill_keeps_opposite_side_and_occupied_roots_untouched(self):
+        # A low ridge with two usable adjacent fibres, one occluded and
+        # one over the opposite brow, on both exposures.
+        paths = np.array([[[.21, 97.], [0., 95.]], [[.54, 99.], [.18, 98.]],
+                          [[.43, 97.], [0., 96.]], [[.41, 97.], [.09, 96.]],
+                          [[.77, 97.], [.1, 96.]], [[.19, 97.], [.1, 96.]]])
+        data = dict(side="R", sides=list("RRLRRR"), roots_cm=np.zeros((6, 3)),
+                    traces=np.stack([paths, paths]), target=[97., 97.],
+                    measured=[[91., 92.], [91.2, 91.8]],
+                    blocked=np.array([False, False, False, True, False, False]))
+        data["roots_cm"][1:5, 0] = [.15, .2, .4, .45]
+        result = appearance.brow_infill(**data)
+        self.assertEqual(result["indices"], [0, 1])
+        self.assertFalse(result["shared"])
+        self.assertEqual(appearance.brow_infill(**data, active=True)["status"], "held")
+        data["traces"][1, 0, 1, 0] = .08
+        self.assertEqual(appearance.brow_infill(**data)["status"], "held")
+        data["measured"][1][1] = 100.
+        self.assertEqual(appearance.brow_infill(**data)["status"], "held")
+
+    def test_conflicting_repeat_or_changed_parent_cannot_release(self):
+        data = self.request()
+        data["frames"][1]["heights"]["outer"] = 98.
+        self.assertEqual(appearance.release_brow(**data)["status"], "held")
+        data["frames"][1]["heights"]["outer"] = 95.
+        self.assertEqual(appearance.release_brow(**data)["status"], "held")
+        data = self.request()
+        next(iter(data["current"].values()))[1] = .09
+        with self.assertRaises(ValueError):
+            appearance.release_brow(**data)
 
 
 class ProfileRegistration(unittest.TestCase):

@@ -134,7 +134,29 @@ def verify_capture(fit, capture):
         required.add('bent')
     _require(required <= set(active['installed']), 'Incomplete material readback')
     _digest(capture['sha256'])
-    return dict(frame=capture['sha256'], mounted=sorted(active['installed']),
+    approved = fit.get('view_choices',{})
+    role = capture.get('view_role')
+    applied = []
+    if approved.get('iris'):
+        rule = approved['iris']
+        key = rule['variable']
+        _require(rule['version']==active['version'] and rule['dna']==capture['dna']
+                 and all(math.isclose(capture['eye_settings']['eyes'][s]['material'][key],
+                                      rule['value'],abs_tol=.00001) for s in 'LR'),
+                 'Missing approved optical adjustment')
+        applied.append('iris')
+    if approved.get('primary'):
+        choice = approved['primary']
+        _require(role=='primary' and _digest(choice['combined'])==_digest(capture['pose_input']),
+                 'Wrong pose or missing approved correction')
+        applied.append(choice['name'])
+    if approved.get('brow'):
+        action=approved['brow']
+        proof=capture['grooms'].get(action['label'],{})
+        _require(proof.get('visible') and proof.get('transferred') and proof['curves']==action['curves'],
+                 'Missing approved eyebrow accessory')
+        applied.append('brow')
+    return dict(frame=capture['sha256'], mounted=sorted(active['installed']), reviewed=applied,
                 prepared_only=sorted(set(material['fields']) - set(active['installed'])),
                 makeup=sorted(capture['makeup']), grooms=capture['grooms'])
 
@@ -421,3 +443,264 @@ def neck_registration(registration, observations, neck, posed_camera, *, maximum
                         neck_rows=y.tolist(),roll_delta_deg=float(solve.x),
                         worst_constraint_delta_px=solve.fun,contour_approved=False)
     return dict(registration=registration,candidate=change(posed_camera,posed))
+
+
+def _stamp(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,allow_nan=False).encode()).hexdigest()
+
+
+def guarded_view(fit, row, index, *, evidence=None):
+    """Apply one measured, reversible view correction to its original pose.
+
+    The host supplies only inspected variants. Refuse a different DNA, photo,
+    pose, material revision or repeated application. Leave neutral DNA alone.
+    """
+    reports = fit.get('evidence',{}) if evidence is None else evidence
+    original = _stamp(row)
+    role = row['view']['role']
+    evidence_name = {'primary':'cheek','profile':'constrained'}.get(role)
+    if evidence_name not in reports:
+        return row, None
+    report = reports[evidence_name]
+    _require(row['dna']==fit['dna']==report['dna'] and not report['applied'] and
+             report['version']==fit['materials']['version'] and len(report['frames'])==4,
+             'Mismatched native trial')
+    tests = report['tests']
+    if not tests or any(s['status'] in ('regressed','unobserved','incomplete') for s in tests.values()):
+        return row, None
+    if role=='primary':
+        if not (report['passed'] and report['locked'] and report['runs'] and not report['blocked']
+                and not report['guards']['blocked'] and report['contour_passed']):
+            return row, None
+        _require(original==report['staged_row'] and
+                 fit['correctives']['registered'][f'{role}_{index}']['optical']['agreement']==report['agreement'],
+                 'Different cheek registration')
+        offsets = cheek_trial(fit,row,index,report['side'])
+        return dict(row,joint_offsets=offsets), evidence_name
+    binding = report['binding']
+    _require(report['variable']=='camera' and report['locked_except_camera'] and
+             binding['row']==original and binding['original']==row['view'] and
+             binding['fields']==report['version'] and binding['parent']==fit['parent'] and
+             binding['mesh']==fit['geometry']['actual_mesh'] and binding['dna']==fit['dna'] and
+             _stamp(binding)==report['token'],'Profile evidence is bound to another pose')
+    if not report['registration']['registration_supported']:
+        return row, None
+    held = set(report['held_out'])
+    required = ('chin','throat','lip','fold','tip')
+    if len([k for k in held if k.startswith('neck/')])<3:
+        return row, None
+    for name in required:
+        rows = [v for k,v in tests.items() if k.startswith(name+'/') and k in held]
+        if not rows or any(v['status']!='improved' for v in rows):
+            return row, None
+    return dict(row,view=binding['candidate']), evidence_name
+
+
+def lid_geometry(baseline, candidate, template, control, tracking):
+    """Confirm six optical-flow measurements against the same physical eyelid vertices.
+
+    Inputs are the two projected, skinned head meshes in capture pixels.
+    Template vertex IDs may be unordered. Match each tracked point once on
+    the control frame and carry that vertex into the trial. A new detector
+    fit cannot change the correspondence.
+    """
+    import numpy as np
+    a,b = np.asarray(baseline,float),np.asarray(candidate,float)
+    _require(a.shape==b.shape and a.ndim==2 and a.shape[1]==2 and
+             np.isfinite(a).all() and np.isfinite(b).all(),'Invalid skinned lid projection')
+    result = {}
+    for side in 'LR':
+        tracked = tracking[side]
+        reasons = []
+        checks = {}
+        result[side] = dict(status='held',reasons=reasons,stations=checks,
+                            redetection_conflicts=tracked.get('disagreement',[]))
+        if tracked['status'] not in ('tracking_only','measured'):
+            reasons.append('unconfirmed edge tracking')
+            continue
+        eye = control[side]
+        axis = np.asarray(eye['down'],float)
+        width = eye['width_px']
+        _require(axis.shape==(2,) and abs(np.linalg.norm(axis)-1)<1e-5 and width>0,
+                 'Invalid lid chord or roll')
+        for margin,tag in (('upper','top'),('lower','low')):
+            item = template['crv_eyelid_'+margin+'_'+side.lower()]
+            ids = np.asarray(item['vIDs'])
+            _require(item.get('mesh','head_lod0_mesh')=='head_lod0_mesh' and item.get('type','curve')=='curve'
+                     and ids.ndim==1 and len(ids)>=3 and
+                     ids.dtype.kind in 'iu' and ids.min()>=0 and ids.max()<len(a),'Invalid lid template')
+            matched=set()
+            for pos,point in (('left','left'),('center','mid'),('right','right')):
+                p = np.asarray(eye['tracking'][tag+'_'+point],float)
+                _require(p.shape==(2,) and np.isfinite(p).all(),'Invalid native eye station')
+                distances = np.linalg.norm(a[ids]-p,axis=1)
+                i = int(distances.argmin())
+                vertex = int(ids[i])
+                if vertex in matched or distances[i]>.06*width:
+                    reasons.append('unregistered '+margin+' '+pos)
+                matched.add(vertex)
+                d = b[vertex]-a[vertex]
+                rec = checks.setdefault(pos,{})
+                rec[margin] = dict(vertex=vertex,distance_px=float(distances[i]),
+                                   along_px=float(d@axis),movement_px=float(np.linalg.norm(d)))
+        for pos,rec in checks.items():
+            track = tracked['stations'][pos]
+            delta = rec['lower']['along_px']-rec['upper']['along_px']
+            difference = max(abs(value-delta) for value in track['gap_px'])
+            gain = min(abs(value)-abs(value-delta) for value in track['target_px'])
+            rec.update(delta_px=delta,tracking_error_px=difference,minimum_gain_px=gain)
+            if (rec['upper']['movement_px']>max(.5,.0025*width)
+                    or difference>max(1.,.005*width)
+                    or gain<=track['threshold_px'] or
+                    not all(value*delta>0 for value in track['gap_px'])):
+                reasons.append('motion conflict '+pos)
+        if not reasons:
+            result[side]['status']='geometry_and_tracking'
+    return result
+
+
+def iris_colour(fit, series):
+    """Select a shared saturation only when independent restored trials agree.
+
+    Never estimate colour from the brow or the sclera. A weak view may veto
+    a change on either eye. A primary win and a separate supporting win are
+    both required. Do not mix in simultaneous roughness or value changes.
+    """
+    _require(series['dna']==fit['dna'] and series['version']==fit['materials']['version']
+             and series['applied'] is False,'Different fitted eye stack')
+    variable = 'Iris Global Saturation'
+    solutions = {}
+    seen = set()
+    for view in series['views'].values():
+        index = view['index']
+        _require(index not in seen,'Duplicate optical view')
+        seen.add(index)
+        choices = {}
+        for group in view['series'].values():
+            if len(group['frames'])<6:
+                continue
+            for sample in group['tests'].values():
+                if sample['variable']!=variable:
+                    continue
+                key = (sample['original'],sample['value'])
+                _require(all(math.isfinite(x) and .45<=x<=1.85 for x in key) and key[0]!=key[1],
+                         'Invalid tested iris saturation')
+                sides = sample['eyes']
+                if set(sides)!={'L','R'} or any('iris.saturation' not in s for s in sides.values()):
+                    continue
+                wins = [s for s in 'LR' if sides[s]['iris.saturation']['status']=='closer']
+                if wins and all(t['status'] in ('hold','closer') for s in sides.values() for t in s.values()):
+                    choices[key] = wins
+        for key,wins in choices.items():
+            solutions.setdefault(key,{})[index] = wins
+    eligible = [(key,wins) for key,wins in solutions.items()
+                if 0 in seen and len(seen)>=2 and set(wins)==seen]
+    if len(eligible)!=1:
+        return None
+    (base,value),wins = eligible[0]
+    return dict(variable=variable,original=base,value=value,
+                resolved={str(i):s for i,s in wins.items()})
+
+
+def reviewed_pose(original, choices, version, *, trial=None, allow_shape=True):
+    """Replay approved pose and optical controls on a fresh instance of one row.
+
+    A neck trial may bring its own offsets. It must keep the original
+    snapshot, camera, expression and lighting until the reviewed camera is
+    selected here. The same choice cannot be accumulated twice.
+    """
+    role = original['view']['role']
+    selected = choices.get(role)
+    optics = choices.get('iris')
+    current = original if trial is None else trial
+    layers = []
+    _require(trial is None or (role=='profile' and
+             dict(trial,joint_offsets=original['joint_offsets'])==original),
+             'Unrelated pose trial')
+    if selected and allow_shape:
+        _require(selected['dna']==original['dna'] and selected['version']==version and
+                 selected['original']==_stamp(original) and selected['field']==
+                 {'primary':'joint_offsets','profile':'view','support':'raw'}.get(role),
+                 'Maker review belongs to another staged row')
+        change = {selected['field']:selected['value']}
+        _require(_stamp(dict(original,**change))==selected['pose'],'Changed reviewed pose')
+        current = dict(current,**change)
+        layers.append(selected['name'])
+    throat = choices.get('throat')
+    if role=='profile' and throat and trial is None and allow_shape:
+        _require(selected and selected['name']=='constrained' and
+                 throat['original']==_stamp(original) and throat['version']==version and
+                 throat['dna']==original['dna'] and throat['camera']==_stamp(current['view']),
+                 'Missing protected camera for neck controls')
+        current = dict(current,joint_offsets=throat['offsets'])
+        _require(_stamp(current)==throat['pose'],'Different profile controls')
+        layers.append('throat')
+    if optics:
+        key = optics['variable']
+        params = current['trial'].get('eye_optics',{})
+        _require(optics['dna']==original['dna'] and optics['version']==version and
+                 key=='Iris Global Saturation' and .45<=optics['value']<=1.85 and
+                 key in params and abs(params[key]-optics['original'])<.00001,
+                 'Different reviewed eye material')
+        current = dict(current,trial=dict(current['trial'],eye_optics={**params,key:optics['value']}))
+        layers.append('iris')
+    return current,layers
+
+
+def groom_choice(fit, *, inspected):
+    """Select an independently checked infill only on its inspected primary pose.
+
+    Preserve a noisy brightness-peak warning even if the tracked skin is
+    stable. It cannot be waived automatically or for any other station.
+    """
+    if inspected is not True:
+        return None
+    tests = fit['evidence']
+    original, actual = tests['brow'], tests['combined_brow']
+    side = actual['side']
+    for proof in (original,actual):
+        _require(proof['dna']==fit['dna'] and proof['version']==fit['materials']['version'] and
+                 proof['token']==actual['token'] and proof['side']==side and side in ('L','R') and
+                 proof['restored'] and len(proof['frames'])==4 and not proof['guards']['blocked'],
+                 'Unrelated or unprotected brow trial')
+        before,after = proof['readback']
+        _require(not before['visible'] and after['visible'] and before['material']==after['material']
+                 and before['archive']==after['archive'] and after['transferred'] and after['curves']>0
+                 and after['token']==proof['token'],'Unverified brow source or binding')
+        for frame in ('control','repeat'):
+            for tag in ('outer','crest'):
+                row = proof['stations'][frame][side+'_'+tag]
+                if not row['observed'] or row['minimum_gain']<=max(.2,2*row['noise']):
+                    return None
+    if not original['passed_numeric'] or original['held'] or after.get('context')!='reviewed_cheek_and_iris':
+        return None
+    if actual['held']:
+        check = actual.get('independent_inner',{})
+        expected = {anchor+' protected optical shift '+side+'_inner' for anchor in ('control','repeat')}
+        if (set(actual['held'])-expected or not check.get('verified') or check['stations']<17
+                or check['anchor_pairs']<4 or check['patch_tracks']<8 or check['min_correlation']<.99
+                or any(not 0<=check[k]<=.2 for k in ('maximum_px','max_patch_px','max_landmark_px'))):
+            return None
+    elif not actual['passed_numeric']:
+        return None
+    return dict(token=_digest(actual['token']),label=after['label'],curves=after['curves'],
+                archive=_digest(after['archive']),side=side,retained_warnings=list(actual['held']))
+
+
+def neck_choice(fit, original):
+    """Keep local support separate from the camera calibration and the shared shape."""
+    proof = fit['evidence']['registered_throat']
+    _require(proof['locked'] and not proof['applied'] and len(proof['frames'])==4
+             and proof['dna']==fit['dna']==original['dna'] and proof['version']==fit['materials']['version'],
+             'Incompatible throat trial')
+    tests=proof['tests']
+    regions={name.split('/')[0] for name in tests}
+    if not {'chin','throat','neck','fold','lip','tip'}<=regions:
+        return None
+    for name,value in tests.items():
+        if name.startswith('throat/'):
+            if value['status']!='improved':
+                return None
+        elif value['status'] not in ('protected','improved'):
+            return None
+    return profile_trial(fit,original['view'],original['joint_offsets'])

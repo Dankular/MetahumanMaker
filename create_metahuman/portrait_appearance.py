@@ -125,3 +125,146 @@ def release_brow(*, side, camera, reference, frames, vertices, layer, original,
                 target=target.tolist(), measured=measured.tolist(),
                 repeat_noise=noise.tolist(), height_change=shifts.tolist(), gain=gain.tolist(),
                 units="370-unit canthal chord", dna_change=False, native_verified=False)
+
+
+def brow_infill(*, side, sides, roots_cm, traces, target, measured, blocked, active=False):
+    """Select existing, surface-tested fibres above an independently visible low ridge.
+
+    traces[exposure, strand, knot] is (outer-to-inner fraction, upward
+    optical height). Reserve the inner third and exclude already active
+    hair. Keep disjoint roots and the donor's actual arc, width and taper.
+    This is a local pose accessory and must not replace a shared groom.
+    """
+    sides = np.asarray(sides)
+    n = len(sides)
+    if side not in ("L", "R") or sides.shape != (n,) or not np.isin(sides, ["L", "R"]).all():
+        raise ValueError("Invalid anatomical sides")
+    if active:
+        return dict(status="held", reason="donor already active")
+    roots = _finite(roots_cm, (n, 3))
+    tests = np.asarray(blocked)
+    w = np.asarray(traces)
+    if (w.ndim != 4 or w.shape[2] < 2 or tests.shape != (n,) or tests.dtype.kind != "b"):
+        raise ValueError("Missing clearance tests or projected curves")
+    w = _finite(w, (2, n, w.shape[2], 2))
+    t, y = w[..., 0], w[..., 1]
+    ref = _finite(target, (2,))
+    before = _finite(measured, (2, 2))
+    noise = abs(before[1]-before[0])
+    if np.any(ref-before <= np.maximum(.5, 2.*noise)):
+        return dict(status="held", reason="no persistent low ridge on both stations")
+    # Reject any curve whose tip or root reaches the inner station or
+    # crosses below the observed ridge. Check each observation separately.
+    ok = (sides == side) & ~tests
+    for j in (0, 1):
+        lo = np.interp(t[j], [.11, .38], before[j])
+        hi = np.interp(t[j], [.11, .38], ref)
+        ok &= np.all((t[j] >= -.08) & (t[j] <= .58) &
+                     (y[j] > lo) & (y[j] < hi+10.), axis=1)
+    pick = []
+    coverage = np.zeros((2, 2, 17), int)
+    if ok.any():
+        kept = np.flatnonzero(ok)
+        # Work outwards in native donor order. Thin by root distance
+        # rather than changing the radii of the remaining fibres.
+        for i in kept:
+            if pick and np.min(np.linalg.norm(roots[pick]-roots[i], axis=1)) < .013:
+                continue
+            pick.append(int(i))
+            for j, centre in enumerate((.11, .38)):
+                taps = np.linspace(centre-.09, centre+.09, 17)[None, :]
+                curve = t[:, i]
+                coverage[:, j] += (taps >= curve.min(1)[:, None]) & (taps <= curve.max(1)[:, None])
+    if np.min(coverage) < 1:
+        return dict(status="held", reason="uncovered optical ray", coverage=coverage.tolist())
+    return dict(status="trial_only", side=side, indices=pick, coverage=coverage.tolist(),
+                target=ref.tolist(), measured=before.tolist(), noise=noise.tolist(),
+                shared=False, dna_change=False, native_verified=False)
+
+
+def support_lips(fit, row, index, report):
+    """Select one bounded cosmetic change on the exact tested support pose.
+
+    Each registration carries RGB values in control, repeat, candidate,
+    again, restored order. Both lips must get closer on every channel.
+    A target crossing is returned explicitly for visual review. It can
+    never compensate for a regression on another channel or station.
+    """
+    import hashlib
+    import json
+
+    def stamp(item):
+        return hashlib.sha256(json.dumps(item, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+    if type(index) is not int or index < 1 or row["view"]["role"] != "support":
+        return None
+    b = report["trial"]["binding"]
+    if (b["index"] != index or b["row"] != stamp(row) or b["camera"] != stamp(row["view"])
+            or not report["dna"] == b["dna"] == fit["dna"] == row["dna"]
+            or not report["version"] == b["fields"] == fit["materials"]["version"]
+            or b["parent"] != fit["parent"] or stamp(b) != report["trial"]["token"]):
+        raise ValueError("Different staged support pose or material")
+    paired = fit["correctives"]["registered"]["support_"+str(index)]
+    # This test compares the colour of the observed lip patch in place.
+    # A matched mouth does not certify geometric registration of the head.
+    camera = paired["optical"]["camera"]
+    if (not camera["matched"] or not camera["stable"]["mouth"]
+            or paired["reference"] != b["source"] or paired["camera"] != b["camera"]
+            or report["trial"]["status"] != "trial_only" or report["trial"]["geometry_change"]
+            or not report["restored"] or not report["locked"] or report["applied"]):
+        return None
+    observations = report["trial"]["observations"]
+    if len(observations) != 2:
+        return None
+    for frame in observations.values():
+        for region in ("upperLip", "lowerLip"):
+            part = frame[region]
+            if not part["pixels"] == part["hits"] == part["affected"] > 0:
+                return None
+        if any(part["affected"] for name, part in frame.items() if name not in ("upperLip", "lowerLip")):
+            return None
+    frames = ("control", "repeat", "candidate", "again", "restore")
+    if (set(report["frames"]) != {"lip_"+k for k in frames}
+            or not all(re.fullmatch("[a-f0-9]{64}", s) for s in report["frames"].values())
+            or len(set(report["captures"])) != 5 or len(report["captures"]) != 5):
+        raise ValueError("Require five separate exposures")
+    gain = b["scale"]
+    if type(gain) not in (int, float) or not .85 <= gain < 1.:
+        return None
+    original = b["original"]
+    after = dict(original)
+    for k in ("lipUpper", "lipLower"):
+        if not 0. < original[k] <= 1. or original[k] != row["makeup"]["zones"][k]:
+            raise ValueError("Unmatched lip pigment")
+        after[k] = round(gain*original[k], 4)
+    if (after != b["candidate"] or any(report["layers"][k] !=
+            (after if k in ("candidate", "again") else original) for k in frames)):
+        raise ValueError("The live makeup stack changed outside the test")
+    targets = paired["optical"]["measured"]["display_rgb"]
+    changes = []
+    for anchor in frames[:2]:
+        seen = report["stations"][anchor]
+        for name in ("upperLip", "lowerLip", "nose", "underEyeL", "underEyeR", "cheekL", "cheekR"):
+            rgb = _finite(seen[name]["rgb"], (5, 3))
+            if np.min(rgb) < 0. or np.max(rgb) > 255.:
+                raise ValueError("Expected display RGB")
+            prior, changed = rgb[[0, 1, 4]], rgb[2:4]
+            spread = np.ptp(prior, axis=0)
+            if np.any(abs(rgb[4]-rgb[0]) > np.maximum(1., abs(rgb[1]-rgb[0]))):
+                return None
+            if name not in ("upperLip", "lowerLip"):
+                if np.any(np.ptp(rgb, axis=0) > np.maximum(1., spread)):
+                    return None
+                continue
+            if not targets[name]["observed"]:
+                return None
+            target = _finite(targets[name]["reference"], (3,))
+            noise = np.maximum(spread, np.ptp(changed, axis=0))
+            improvement = np.min(abs(prior-target), axis=0)-np.max(abs(changed-target), axis=0)
+            if np.any(improvement <= np.maximum(1., 2.*noise)):
+                return None
+            for i, code in enumerate("RGB"):
+                if np.any((prior[:, i, None]-target[i])*(changed[None, :, i]-target[i]) < 0.):
+                    changes.append(anchor+"/"+name+"/"+code)
+    return dict(controls={"lips": gain}, original=b["row"], dna=b["dna"], version=b["fields"],
+                gain=gain, index=index, proof=stamp(report), crossed=changes)

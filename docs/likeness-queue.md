@@ -2,7 +2,7 @@
 
 [Run the portrait workflow](portrait-workflow.md#what-runs-for-each-queue-item) to see the implementation and required evidence for all 30 items.
 
-This is the working checklist for the fork. Each row keeps the original acceptance criteria. Move a row to completed only with a reproducible check. A code port, a successful import or a rejected trial alone does not establish a visual improvement.
+Open **Review Unreal Face → Portrait Fit Report** to see a [verified local fit](portrait-workflow.md#inspect-a-published-fit). The 30 IDs below track acceptance across characters. Every ID also has a runtime record in `portrait_queue` that identifies the underlying measurements, active layers and remaining checks. Each row keeps the original acceptance criteria. Move a row to completed only with a reproducible check. A code port, a successful import or a rejected trial alone does not establish a visual improvement.
 
 Use the [portrait review guide](portrait-review.md) on the primary and every support view separately. Keep the camera, expression and lighting fixed for each pair. A hidden feature is unobserved. Keep the last accepted character if any protected region regresses. Keep private captures, reference files and character data in the local project.
 

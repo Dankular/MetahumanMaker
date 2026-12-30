@@ -14,6 +14,7 @@ import portrait_pigment as pigment
 import portrait_pipeline as pipeline
 import portrait_dna_writer as writer
 import portrait_measurements as measurements
+import portrait_queue as queue
 from unreal_portrait_render import refresh_face
 
 
@@ -22,6 +23,149 @@ def digest(row):
 
 
 class FitStage(unittest.TestCase):
+    def test_iris_adjustment_requires_both_views_and_preserves_pose(self):
+        key='Iris Global Saturation'
+        info = dict(variable=key,original=1.2,value=1.,eyes={
+            s:{'iris.saturation':{'status':'closer'}} for s in 'LR'})
+        fit = dict(dna='child',materials=dict(version='maps'))
+        report = dict(dna='child',version='maps',applied=False,views={
+            name:dict(index=i,series={'control':dict(frames=list('abcdef'),tests={'trial':info})})
+            for i,name in enumerate(('front','support'))})
+        rule=pipeline.iris_colour(fit,report)
+        self.assertEqual(rule['resolved'],{'0':['L','R'],'1':['L','R']})
+        row=dict(dna='child',view=dict(role='primary'),trial=dict(eye_optics={key:1.2}),joint_offsets={})
+        choices=dict(iris=dict(rule,dna='child',version='maps'))
+        selected,layers=pipeline.reviewed_pose(row,choices,'maps')
+        self.assertEqual(layers,['iris'])
+        self.assertEqual(row['trial']['eye_optics'][key],1.2)
+        self.assertEqual(selected['trial']['eye_optics'][key],1.)
+        with self.assertRaises(ValueError):
+            pipeline.reviewed_pose(selected,choices,'maps')
+        with self.assertRaises(ValueError):
+            pipeline.reviewed_pose(row,choices,'other')
+        info['eyes']['L']['iris.saturation']['status']='further'
+        self.assertIsNone(pipeline.iris_colour(fit,report))
+        info['eyes']['L']['iris.saturation']['status']='closer'
+        report['views'].pop('support')
+        self.assertIsNone(pipeline.iris_colour(fit,report))
+
+    def test_published_frame_checks_the_selected_head_and_both_irises(self):
+        base=dict(source='parent',dna='child',sha256='d'*64,makeup={},grooms={},
+                  fields=dict(version='maps',source='source',installed=['lip_wet','lip_dry']),
+                  pose_input='a'*64,view_role='primary',eye_settings=dict(eyes={
+                      side:dict(material={'Iris Global Saturation':1.2}) for side in 'LR'}))
+        fit=dict(parent='parent',dna='child',
+            materials=dict(fields={'lip_wet':{},'lip_dry':{}},manifest='source',version='maps'),
+            view_choices=dict(primary=dict(name='cheek',combined='a'*64),
+                iris=dict(variable='Iris Global Saturation',value=1.2,version='maps',dna='child')))
+        self.assertEqual(pipeline.verify_capture(fit,base)['reviewed'],['iris','cheek'])
+        with self.assertRaises(ValueError):
+            pipeline.verify_capture(fit,dict(base,pose_input='b'*64))
+        base['eye_settings']['eyes']['L']['material']['Iris Global Saturation']=1.
+        with self.assertRaises(ValueError):
+            pipeline.verify_capture(fit,base)
+
+    def test_projected_lids_independent_of_vertex_order_and_redetection(self):
+        a = np.array([[x,y] for y in (40,58) for x in (0,20,40)],float)
+        b = a.copy()
+        b[3:,1]+=2
+        template = {'crv_eyelid_'+name+'_'+s:dict(mesh='head_lod0_mesh',vIDs=ids)
+                    for name,ids in [('upper',[1,2,0]),('lower',[5,3,4])] for s in 'lr'}
+        marks = {name+'_'+k:[x,y] for name,y in [('top',40),('low',58)]
+                 for k,x in [('left',0),('mid',20),('right',40)]}
+        controls = {s:dict(width_px=54,down=[0,1],tracking=marks) for s in 'LR'}
+        tracked = {s:dict(status='tracking_only',disagreement=['center'],stations={
+            k:dict(gap_px=[1.9,2.1],target_px=[3.5,4.],threshold_px=.5)
+            for k in ('left','center','right')}) for s in 'LR'}
+        def run():
+            return pipeline.lid_geometry(a,b,template,controls,tracked)
+        ok=run()['L']
+        self.assertEqual(ok['status'],'geometry_and_tracking')
+        self.assertEqual(ok['redetection_conflicts'],['center'])
+        self.assertEqual(ok['stations']['center']['lower']['vertex'],4)
+        b[1,0]+=1
+        self.assertEqual(run()['L']['status'],'held')
+        b[1]=a[1]
+        tracked['R']['stations']['center']['gap_px']=[-2.1,-2.]
+        self.assertEqual(run()['R']['status'],'held')
+        template['crv_eyelid_lower_l']['vIDs'][0]=-1
+        with self.assertRaises(ValueError):
+            run()
+
+    def test_registered_profile_locks_source_and_rejects_mixed_views(self):
+        row=dict(dna='child',view=dict(role='profile',at=[1,2,3]),raw={'jaw':.23})
+        fit=dict(parent='parent',dna='child',geometry=dict(actual_mesh='native'),materials=dict(version='maps'))
+        binding=dict(row=digest(row),original=row['view'],fields='maps',mesh='native',parent='parent',dna='child',
+                     candidate=dict(row['view'],at=[1,2,4]))
+        tests={name+'/0':dict(status='improved') for name in ('lip','chin','throat','fold','tip')}
+        tests.update({'neck/'+str(i):dict(status='unresolved') for i in range(3)})
+        proof=dict(tests=tests,variable='camera',locked_except_camera=True,version='maps',applied=False,
+                   frames=dict.fromkeys('abcd'),dna='child',binding=binding,token=digest(binding),
+                   held_out=list(tests),registration=dict(registration_supported=True))
+        fit['evidence']=dict(constrained=proof)
+        result,key=pipeline.guarded_view(fit,row,2)
+        self.assertEqual(key,'constrained')
+        self.assertEqual(result['raw'],row['raw'])
+        self.assertEqual(result['view'],binding['candidate'])
+        with self.assertRaises(ValueError):
+            pipeline.guarded_view(fit,result,2)
+        tests['neck/1']['status']='regressed'
+        self.assertEqual(pipeline.guarded_view(fit,row,2),(row,None))
+        tests['neck/1']['status']='unresolved'
+        proof['held_out'].remove('neck/0')
+        self.assertEqual(pipeline.guarded_view(fit,row,2),(row,None))
+
+    def test_receipt_bound_queue_and_cross_character_rejection(self):
+        a,b,v = 'c'*64,'b'*64,'a'*64
+        frame = b'rendered image data'
+        h = hashlib.sha256(frame).hexdigest()
+        fit = dict(schema='maker-portrait-1',dna=a,parent=b,geometry=dict(sha256=a,parent=b),
+                   materials=dict(version=v,inputs=dict(dna=a,parent=b)),
+                   runtime=dict(dna=b),anatomy=dict(dna=b),
+                   render=dict(frame=h,mounted=['iris_normal.R'],makeup=['lipUpper']))
+        replay = dict(status='verified',identical=True,dna='d'*64,files=12,selected=False)
+        profile = dict(dna=a,version=v,locked=True,applied=False,tests={})
+        assembled = queue.attach(fit,dict(clean=replay,profile=profile))
+        tasks = assembled['queue']
+        self.assertEqual(list(tasks),['L%02d'%i for i in range(1,31)])
+        self.assertEqual(tasks['L09']['state'],'partial')
+        self.assertIn('iris_normal.L',tasks['L09']['missing'])
+        self.assertEqual(tasks['L20']['scope'],'fresh identity')
+        self.assertEqual(tasks['L22']['state'],'missing')
+        self.assertEqual(tasks['L29']['state'],'missing')
+        self.assertNotIn('queue',fit)
+        for changes in (dict(dna=b),dict(version='e'*64),dict(locked=False),dict(applied=True)):
+            with self.assertRaises(ValueError):
+                queue.attach(fit,dict(profile=dict(profile,**changes)))
+        with self.assertRaises(ValueError):
+            queue.attach(fit,dict(clean=dict(replay,selected=True)))
+        with self.assertRaises(ValueError):
+            queue.attach(fit,dict(profile=profile),unavailable=dict(profile='unavailable'))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'fit.json'
+            marker = path.with_name('receipt.json')
+            image = path.with_name('current.png')
+            image.write_bytes(frame)
+            def publish():
+                path.write_text(json.dumps(assembled),encoding='utf-8')
+                receipt = dict(fit_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                               source=b,dna=a,sha256=h,makeup=['lipUpper'],
+                               fields=dict(version=v,installed=['iris_normal.R']))
+                marker.write_text(json.dumps(receipt),encoding='utf-8')
+            publish()
+            self.assertEqual(queue.load(path)['items'],tasks)
+            image.write_bytes(b'other image')
+            with self.assertRaisesRegex(ValueError,'image'):
+                queue.load(path)
+            image.write_bytes(frame)
+            path.write_bytes(path.read_bytes()+b' ')
+            with self.assertRaisesRegex(ValueError,'report'):
+                queue.load(path)
+            tasks['L09']['state']='mounted'
+            publish()
+            with self.assertRaisesRegex(ValueError,'Refresh'):
+                queue.load(path)
+
     def test_registration_respects_neck_and_keeps_projection_centre(self):
         camera = dict(role='profile',at=[0,5,0],right=[1,0,0],down=[0,0,-1],ahead=[0,-1,0],
                       focal=3520.,f=1760.,centre=[256.,256.])
@@ -234,6 +378,52 @@ class FitStage(unittest.TestCase):
             recipe['layers']['lowerR']['file'] = '../other.exr'
             with self.assertRaises(ValueError):
                 mu.fields(root,recipe)
+
+
+class EyeReflectionTargets(unittest.TestCase):
+    def test_registered_original_sensor_and_split_reflection(self):
+        import portrait_reflections as rf
+        # Analytic annulus, aperture and two distinct reflections.
+        y,x = np.indices((120,180))
+        radius = np.hypot(x-90,y-60)
+        patch = np.full((120,180,3),170,np.uint8)
+        patch[radius<=28] = [65,38,19]
+        patch[radius<9] = 8
+        patch[(x-90)**2+(y-55)**2<=4] = 246
+        patch[(x-78)**2+(y-55)**2<=4] = 217
+        record = dict(status='measured',sensor_scale=2.,width_px=280.,iris_center=[191.,126.],
+                      radius_px=56.,canthus_midpoint=[191.,126.],down=[0.,1.],iris={'valid':True})
+        record['tracking'] = {a+'_'+k:[191.+d,h] for a,h in [('top',77.),('low',175.)]
+                              for k,d in [('left',-80.),('mid',0.),('right',80.)]}
+        row = rf.measure(patch,record,shift=(10.,5.))
+        self.assertEqual(len(rf.compact(row)),2)
+        self.assertEqual(row['bands']['iris']['rgb'],[65.,38.,19.])
+        self.assertEqual(row['bands']['sclera']['rgb'],[170.,170.,170.])
+        for side in ('left','right'):
+            self.assertTrue(row['edges'][side]['resolved'])
+            self.assertAlmostEqual(row['edges'][side]['gate_px'],56.,delta=2.)
+        self.assertEqual(rf.measure(patch,dict(record,sensor_scale=8.))['status'],'resolution_limit')
+        with self.assertRaises(ValueError):
+            rf.measure(patch,dict(record,down=[1.,1.]))
+
+    def test_incremental_color_and_repeat_release_guards(self):
+        import portrait_reflections as rf
+        def eye(s):
+            return dict(reliable_color=True,bands={'iris':{'saturation':s}})
+        catalogue = {slot:dict(scalars={'Iris Global Saturation':1.2},switches={'Is Right Eye':slot=='4'})
+                     for slot in ('3','4')}
+        samples = {k:{side:eye(.61) for side in 'LR'} for k in ('control','repeat')}
+        samples['reference'] = dict(L=eye(.48),R=eye(.68))
+        self.assertEqual(rf.proposal(samples,catalogue,{})['individual_trials'],[])
+        samples['reference']['R'] = eye(.47)
+        self.assertEqual(rf.proposal(samples,catalogue,{})['individual_trials'],
+                         [{'Iris Global Saturation':1.12}])
+        def result(release):
+            return rf.response(eye(.45),[eye(.6)]*2,[eye(.5)]*2,release)['iris.saturation']['status']
+        self.assertEqual(result([eye(.6)]*2),'closer')
+        self.assertEqual(result([eye(.6),eye(.49)]),'hold')
+        with self.assertRaises(ValueError):
+            result([eye(.6)])
 
 
 if __name__ == '__main__':

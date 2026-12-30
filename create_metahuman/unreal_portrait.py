@@ -24,6 +24,7 @@ SCALARS = {
     'eye': {
         'wet': ('Fake Reflection Intensity', 'Cornea Roughness'),
         'iris': ('Iris Scale',),
+        'iris_saturation': ('Iris Global Saturation',),
         'pupil': ('Pupil Dilation',),
         'veins': ('Sclera Irritation Veins Opacity',),
         'wrap': ('Sclera Transmission Spread',),
