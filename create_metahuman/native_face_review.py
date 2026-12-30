@@ -257,7 +257,7 @@ def start(scene,action):
     if action=='PREPARE_SCULPT':
         from .native_pose_sculpt import export
         request['sculpt_snapshot']=export(bpy.context,folder)
-    names={'unreal_face_review','unreal_face_comparison','unreal_revision_bounds','unreal_actor_preview','process_ref','unreal_face_look','unreal_portrait','unreal_portrait_render','unreal_iris_response','portrait_makeup','unreal_skin_normal_response','unreal_skin_repair','unreal_lod_correctives','capture_storage','expression_controls','resource_budget'}
+    names={'unreal_face_review','unreal_face_comparison','unreal_revision_bounds','unreal_actor_preview','process_ref','unreal_face_look','unreal_portrait','unreal_portrait_render','unreal_portrait_quality','unreal_iris_response','portrait_makeup','unreal_skin_normal_response','unreal_skin_repair','unreal_lod_correctives','capture_storage','expression_controls','resource_budget'}
     if action in {'STAGE_LIDS','REVISE_BOUNDS'}:names.update({'unreal_lid_staging','unreal_globe_rigidity','unreal_groom','unreal_groom_representations'})
     if action in {'PREPARE_LIDS','PREPARE_SCULPT','PREPARE_BANK','PREPARE_INTERVALS','PREPARE_NEUTRAL'}:
         pending=['unreal_lid_preparation','lid_calibration_worker','lid_calibration','native_pose_sculpt_solver','native_lid_repair_bank','native_interval_fields','native_neutral_lid_fit'];seen=set()
@@ -276,6 +276,7 @@ def start(scene,action):
     if action=='RESTORE':_DIRTY=None
     if action=='CAPTURE_LIDS':g.status='Capturing '+str(request['capture_count'])+' native LOD0 eye poses. Previous playback is retained.'
     if action=='CAPTURE_VIEW':g.status='Capturing the current shaded Unreal viewport...'
+    if action=='RENDER_PERSON':g.status='Waiting for Cinematic lighting, materials and portrait textures...'
     if action in {'PREPARE_LIDS','PREPARE_SCULPT','PREPARE_BANK','PREPARE_INTERVALS','PREPARE_NEUTRAL'}:g.status='Preparing a separate native lid correction proposal...'
     if action=='STAGE_LIDS':g.status='Staging a separate native face and Blueprint with matching groom bindings...'
     if action=='REVISE_BOUNDS':g.status='Creating and validating a separate render-bounds revision...'
@@ -290,7 +291,7 @@ def poll():
     receipt=job['folder']/'receipt.json';scene=job.get('scene')
     if scene and (scene.name not in bpy.data.scenes or scene.cm_face_review.receipt!=str(receipt)):scene=None;job['scene']=None
     owner=job['folder']/'capture-owner.json'
-    if not receipt.is_file() and job['request']['action']=='CAPTURE_VIEW' and owner.is_file():
+    if not receipt.is_file() and job['request']['action'] in {'CAPTURE_VIEW','RENDER_PERSON'} and owner.is_file():
         try:stopped=not process_ref.alive(json.loads(owner.read_text()))
         except (OSError,ValueError,KeyError):stopped=False
         if stopped:receipt.write_text(json.dumps(dict(status='failed',error='The original Unreal process closed before completing its shaded-view receipt. Any image was retained. Reconnect before capturing again.')))

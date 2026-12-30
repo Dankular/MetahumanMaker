@@ -282,7 +282,7 @@ def dispatch(folder,request):
     import unreal
     folder=Path(folder).resolve();api=_native(unreal)
     if unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).is_in_play_in_editor():raise ValueError('Stop Play or Simulate before reviewing native facial controls')
-    if getattr(unreal,'_cm_shaded_views',{}):raise ValueError('Wait for the original shaded-view capture')
+    if getattr(unreal,'_cm_shaded_views',{}) or getattr(unreal,'_cm_portrait_pending',None):raise ValueError('Wait for the original shaded-view capture')
     if getattr(unreal,'_cm_native_lash_fits',{}):raise ValueError('Wait for native lash fitting before changing the facial pose')
     if getattr(unreal,'_cm_lid_preparations',{}):raise ValueError('Wait for or cancel the original lid preparation before changing facial review')
     active=getattr(unreal,'_cm_face_review_sessions',{});action=request['action']
@@ -338,11 +338,30 @@ def dispatch(folder,request):
             budget['require']('fitted portrait', 512*budget['MIB'])
             budget['require_disk']('fitted portrait', folder, 64*budget['MIB'])
             render = runpy.run_path(str(Path(__file__).with_name('unreal_portrait_render.py')))
-            still = render['capture_actor'](unreal, actor, Path(folder)/'native-view.png')
-            state['shaded_capture'] = still
-            _write(origin/'session.json', state)
-            active[str(origin)] = state
-            return _report(unreal,state,actor,message='Rendered the clothed character from the current viewing angle.')
+            quality = runpy.run_path(str(Path(__file__).with_name('unreal_portrait_quality.py')))
+            owner = runpy.run_path(str(Path(__file__).with_name('process_ref.py')))['identify'](os.getpid())
+            if not owner:raise RuntimeError('No Unreal process identity for this render')
+            _write(folder/'capture-owner.json',owner)
+            face=look['face_component'](unreal,actor)
+            render['dressed_body'](unreal,actor)
+            def capture():
+                if _actor(unreal,state['actor'])!=actor or look['face_component'](unreal,actor)!=face:
+                    raise RuntimeError('The fitted character changed before exposure')
+                _guard(api,_components(unreal,actor),state['expected'])
+                look['guard'](unreal,actor,state)
+                return render['capture_actor'](unreal,actor,folder/'native-view.png')
+            def finish(still,error):
+                try:
+                    if error:raise RuntimeError(error)
+                    state['shaded_capture']=still
+                    _write(origin/'session.json',state)
+                    active[str(origin)]=state
+                    result=_report(unreal,state,actor,message='Rendered the clothed character at Cinematic quality.')
+                except Exception as exc:
+                    result=dict(status='failed',error=str(exc))
+                _write(folder/'receipt.json',result)
+            quality['queue_frame'](unreal,face,capture,finish)
+            return dict(status='queued',receipt_delegated=True)
         if action=='RESTORE':
             comparison['stop'](unreal,state)
             look['restore'](unreal,actor,state)

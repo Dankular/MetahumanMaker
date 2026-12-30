@@ -18,6 +18,14 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Create MetaHuman|Texture Test")
     static bool PortraitMaterialReady(UMaterialInterface* Material);
 
+    /** Read actual render proxy selection and shader availability. */
+    UFUNCTION(BlueprintCallable, Category = "Create MetaHuman|Texture Test")
+    static FString ReadPortraitMaterial(UMaterialInterface* Material);
+
+    /** Temporary constant-colour mip chain to measure the level sampled through native skin. */
+    UFUNCTION(BlueprintCallable, Category = "Create MetaHuman|Texture Test")
+    static UTexture2D* PortraitMipChart(int32 Size, bool bVirtual, int32 FixedLevel = -1);
+
     /** Freeze one 2D asset or render target into a private, independently compiled texture. */
     UFUNCTION(BlueprintCallable, Category = "Create MetaHuman|Texture Test")
     static UTexture2D* FreezePortraitTexture(UTexture* Source, UTexture2D* Sampler, bool bVirtual);

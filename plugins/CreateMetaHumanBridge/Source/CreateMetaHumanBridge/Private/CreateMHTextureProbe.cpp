@@ -152,22 +152,105 @@ FString UCreateMHTextureProbe::EndPortraitStats(int32 Session)
 #endif
 }
 
+namespace MakerProbe
+{
+    static bool ActualMaterial(UMaterialInterface* Material, FJsonObject* Detail)
+    {
+        if (!IsInGameThread() || !IsValid(Material) || !FApp::CanEverRender()) return false;
+        const FMaterialRenderProxy* Proxy = Material->GetRenderProxy();
+        if (!Proxy) return false;
+
+        struct FSelection
+        {
+            bool Checked = false;
+            bool Same = false;
+            bool Fallback = true;
+            bool Complete = false;
+            bool Valid = false;
+            bool ShaderMap = false;
+            bool Active = false;
+        };
+        FSelection Result;
+        const ERHIFeatureLevel::Type Level = GMaxRHIFeatureLevel;
+        ENQUEUE_RENDER_COMMAND(MakerCheckPortraitShader)(
+            [Proxy, Level, &Result](FRHICommandListImmediate&)
+            {
+                const FMaterialRenderProxy* Fallback = nullptr;
+                const FMaterial* Active = Proxy->GetMaterialNoFallback(Level);
+                const FMaterial& Drawn = Proxy->GetMaterialWithFallback(Level, Fallback);
+                Result.Checked = true;
+                Result.Same = &Drawn == Active;
+                Result.Fallback = Fallback && Fallback != Proxy;
+                Result.Active = Active != nullptr;
+                Result.Complete = Active && Active->IsRenderingThreadShaderMapComplete();
+                const FMaterialShaderMap* Map = Active ? Active->GetRenderingThreadShaderMap() : nullptr;
+                Result.ShaderMap = Map != nullptr;
+                Result.Valid = Map && Map->IsValidForRendering();
+            });
+        FlushRenderingCommands();
+        if (Detail)
+        {
+            Detail->SetBoolField(TEXT("checked"), Result.Checked);
+            Detail->SetBoolField(TEXT("same"), Result.Same);
+            Detail->SetBoolField(TEXT("fallback"), Result.Fallback);
+            Detail->SetBoolField(TEXT("active"), Result.Active);
+            Detail->SetBoolField(TEXT("complete"), Result.Complete);
+            Detail->SetBoolField(TEXT("shader_map"), Result.ShaderMap);
+            Detail->SetBoolField(TEXT("frozen_content"), Result.Valid);
+            Detail->SetNumberField(TEXT("feature_level"), int32(Level));
+        }
+        // Match the native draw path. Editor shader maps can be live and unfrozen.
+        return Result.Checked && Result.Active && Result.Same && !Result.Fallback &&
+               Result.Complete && Result.ShaderMap;
+    }
+}
+
 bool UCreateMHTextureProbe::PortraitMaterialReady(UMaterialInterface* Material)
 {
-    if (!IsInGameThread() || !IsValid(Material) || !FApp::CanEverRender()) return false;
-    const FMaterialRenderProxy* Proxy = Material->GetRenderProxy();
-    if (!Proxy) return false;
-    bool bReady = false;
-    ENQUEUE_RENDER_COMMAND(MakerCheckPortraitShader)(
-        [Proxy, &bReady](FRHICommandListImmediate&)
-        {
-            const FMaterial* Active = Proxy->GetMaterialNoFallback(GMaxRHIFeatureLevel);
-            bReady = Active && Active->IsRenderingThreadShaderMapComplete() &&
-                     Active->GetRenderingThreadShaderMap() &&
-                     Active->GetRenderingThreadShaderMap()->IsValidForRendering();
-        });
-    FlushRenderingCommands();
-    return bReady;
+    return MakerProbe::ActualMaterial(Material, nullptr);
+}
+
+FString UCreateMHTextureProbe::ReadPortraitMaterial(UMaterialInterface* Material)
+{
+    auto Detail = MakeShared<FJsonObject>();
+    Detail->SetBoolField(TEXT("game_thread"), IsInGameThread());
+    Detail->SetBoolField(TEXT("can_render"), FApp::CanEverRender());
+    Detail->SetBoolField(TEXT("ready"), MakerProbe::ActualMaterial(Material, &Detail.Get()));
+    return MakerProbe::Encode(Detail);
+}
+
+UTexture2D* UCreateMHTextureProbe::PortraitMipChart(int32 Size, bool bVirtual, int32 FixedLevel)
+{
+    if (!IsInGameThread() || Size < 128 || Size > 4096 || !FMath::IsPowerOfTwo(Size))
+        return nullptr;
+    const int32 Count = FMath::FloorLog2(Size) + 1;
+    if (FixedLevel < -1 || FixedLevel >= Count) return nullptr;
+
+    // Linear grey fractions encoded as sRGB. Independent constant chains measure
+    // both endpoints through the identical material graph and camera.
+    TArray<FColor> Data;
+    Data.Reserve(Size * Size * 2);
+    for (int32 Index = 0; Index < Count; ++Index)
+    {
+        const int32 Width = Size >> Index;
+        const float Value = float(FixedLevel < 0 ? Index : FixedLevel) / float(Count - 1);
+        const FColor Colour = FLinearColor(Value, Value, Value, 1.f).ToFColorSRGB();
+        const int32 Start = Data.AddUninitialized(Width * Width);
+        for (int32 Pixel = Start; Pixel < Data.Num(); ++Pixel) Data[Pixel] = Colour;
+    }
+    UTexture2D* Chart = NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient);
+    Chart->PreEditChange(nullptr);
+    Chart->Source.Init(Size, Size, 1, Count, TSF_BGRA8, reinterpret_cast<const uint8*>(Data.GetData()));
+    Chart->SRGB = true;
+    Chart->CompressionSettings = TC_Default;
+    Chart->LODGroup = TEXTUREGROUP_Character;
+    Chart->MipGenSettings = TMGS_LeaveExistingMips;
+    Chart->NeverStream = !bVirtual;
+    Chart->VirtualTextureStreaming = bVirtual;
+    Chart->PostEditChange();
+    UTexture* WaitFor[] = { Chart };
+    FTextureCompilingManager::Get().FinishCompilation(WaitFor);
+    return Chart->IsCurrentlyVirtualTextured() == bVirtual && Chart->GetNumMips() == Count ? Chart : nullptr;
 }
 
 UTexture2D* UCreateMHTextureProbe::FreezePortraitTexture(UTexture* Source, UTexture2D* Sampler, bool bVirtual)

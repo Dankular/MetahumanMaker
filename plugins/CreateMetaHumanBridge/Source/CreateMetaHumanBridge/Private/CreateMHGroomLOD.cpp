@@ -34,7 +34,7 @@ bool UCreateMHGroomLibrary::RequestPortraitGroomLOD(UGroomComponent* Component, 
 FString UCreateMHGroomLibrary::CaptureGroomRepresentationState(UGroomComponent* Component)
 {
     if (!IsInGameThread() || !Component || !Component->IsRegistered()) return TEXT("");
-    struct FState { FHairGroupInstance* Instance=nullptr; EHairGeometryType Geometry=EHairGeometryType::NoneGeometry; float LOD=-1; bool Visible=false; };
+    struct FState { FHairGroupInstance* Instance=nullptr; EHairGeometryType Geometry=EHairGeometryType::NoneGeometry; float LOD=-1; bool Visible=false; bool Auto=false; uint32 Curves=0; uint32 Points=0; float Coverage=0.f; };
     TArray<FState> States;
     for (uint32 Index=0;Index<Component->GetGroupCount();++Index) {FState State;State.Instance=Component->GetGroupInstance(Index);States.Add(State);}
     // Group selection belongs to the rendering thread. Read it there, then
@@ -45,7 +45,14 @@ FString UCreateMHGroomLibrary::CaptureGroomRepresentationState(UGroomComponent* 
         {
             State.Geometry=State.Instance->GeometryType;
             if (const FHairGroupPublicData* Data=State.Instance->HairGroupPublicData)
-            {State.LOD=Data->GetLODIndex();State.Visible=Data->GetLODVisibility();}
+            {
+                State.LOD=Data->GetLODIndex();
+                State.Visible=Data->GetLODVisibility();
+                State.Auto=Data->bAutoLOD;
+                State.Curves=Data->ContinuousLODCurveCount;
+                State.Points=Data->ContinuousLODPointCount;
+                State.Coverage=Data->ContinuousLODScreenSize;
+            }
         }
     });
     FlushRenderingCommands();
@@ -58,6 +65,10 @@ FString UCreateMHGroomLibrary::CaptureGroomRepresentationState(UGroomComponent* 
         const TCHAR* Geometry=State.Geometry==EHairGeometryType::Strands?TEXT("STRANDS"):State.Geometry==EHairGeometryType::Cards?TEXT("CARDS"):State.Geometry==EHairGeometryType::Meshes?TEXT("MESHES"):TEXT("NONE");
         Row->SetNumberField(TEXT("group"),Index);Row->SetStringField(TEXT("geometry"),Geometry);
         Row->SetNumberField(TEXT("selected_lod"),State.LOD);Row->SetBoolField(TEXT("lod_visible"),State.Visible);
+        Row->SetBoolField(TEXT("auto_lod"),State.Auto);
+        Row->SetNumberField(TEXT("active_curves"),State.Curves);
+        Row->SetNumberField(TEXT("active_points"),State.Points);
+        Row->SetNumberField(TEXT("screen_size"),State.Coverage);
         Row->SetBoolField(TEXT("instance_available"),State.Instance!=nullptr);Groups.Add(MakeShared<FJsonValueObject>(Row));
     }
     Root->SetArrayField(TEXT("groups"),Groups);

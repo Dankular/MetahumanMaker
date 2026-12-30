@@ -43,6 +43,18 @@ jobs:
       - run: python tests/portrait_runtime.py
       - run: python tests/portrait_stage.py
       - run: python tests/portrait_jaw_regression.py
+      - run: python tests/portrait_optical_masks.py
+      - run: python tests/portrait_quality.py
+      - run: python tests/portrait_anatomy_folds.py
+      - run: python tests/portrait_nose_optics_regression.py
+      - run: python tests/portrait_lock_route_regression.py
+      - run: python tests/portrait_body_response.py
+      - run: python tests/portrait_anatomy_shoulder.py
+      - run: python tests/portrait_registration_regression.py
+      - run: python tests/portrait_lacrimal.py
+      - run: python tests/portrait_body_light.py
+      - run: python tests/portrait_virtual.py
+      - run: python tests/portrait_groom_lod.py
       - run: python tests/portrait_eye_bracket.py
       - run: python tests/portrait_surface_response.py
       - run: python tests/native_install.py
