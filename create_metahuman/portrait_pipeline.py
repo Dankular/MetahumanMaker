@@ -61,7 +61,7 @@ def _materials(data, parent, child, check):
                 skin=record['skin'], optics=record['optics'], fields=record['fields'])
 
 
-def prepare(plan, check, *, maps, correctives, runtime):
+def prepare(plan, check, *, maps, correctives, runtime, regressions=None, strain=None):
     """Run each adapter once. A missing measurement stays explicit in its own report."""
     parent, child = verify_geometry(plan, check)
     materials = _materials(maps(), parent, child, check)
@@ -100,6 +100,19 @@ def prepare(plan, check, *, maps, correctives, runtime):
             missing.append('observations')
         if missing:
             pending['optics'][side] = missing
+    if regressions:
+        original = regressions()
+        if original is not None:
+            _require(_digest(original['dna']) and original['applied'] is False
+                     and set(original['items']) == {'L22','L23','L24','L25'},
+                     'Expected an independent first-character replay')
+            report['regressions'] = original
+    if strain:
+        motion = strain()
+        _require(motion['child']==child and motion['source'] in (parent,child)
+                 and (motion['source']==child or motion['rendered_approval'] is False),
+                 'Different skin deformation evidence')
+        report['strain'] = motion
     report['pending'] = pending
     json.dumps(report, allow_nan=False)
     return report
@@ -113,9 +126,12 @@ def verify_capture(fit, capture):
              and active['version'] == material['version'] and active['source'] == material['manifest'],
              'The frame uses another fit or material version')
     required = {'lip_wet', 'lip_dry'}
-    eyes = {'iris_normal.L', 'iris_normal.R'}
-    if eyes <= set(material['fields']):
-        required.update(eyes)
+    for role in ('iris_normal','wet','vessel'):
+        pair = {role+'.L',role+'.R'}
+        if pair <= set(material['fields']):
+            required.update(pair)
+    if (material['fields'].get('bent') or {}).get('prior'):
+        required.add('bent')
     _require(required <= set(active['installed']), 'Incomplete material readback')
     _digest(capture['sha256'])
     return dict(frame=capture['sha256'], mounted=sorted(active['installed']),
@@ -175,3 +191,86 @@ def cheek_trial(fit, row, index, side):
         _require(math.hypot(*value) <= .55, 'Cheek exceeds the pose bounds')
         offsets[key] = value
     return offsets
+
+
+
+def lower_lid(raw, side, delta):
+    """Move a signed pair of RigLogic controls, cancelling the antagonist first."""
+    _require(side in ('L', 'R') and math.isfinite(delta), 'Invalid lower lid step')
+    up, down = 'eyeLowerLidUp'+side, 'eyeLowerLidDown'+side
+    _require(all(0 <= raw.get(k, 0.) <= 1 for k in (up, down)), 'Invalid eyelid pose')
+    value = max(-1., min(1., raw.get(down, 0.) - raw.get(up, 0.) + delta))
+    return {up:round(max(-value, 0.),6), down:round(max(value, 0.),6)}
+
+
+def lid_proposal(measurements, *, pixels=2048):
+    """Require three consistent, independently measured arc stations on each side.
+
+    Distances use the canthal axis for roll correction. Scale by each observation's
+    eye width. Only the mobile lower margin may change in this trial.
+    """
+    _require(512 <= pixels <= 8192, 'Expected a calibrated sensor grid')
+    result = {}
+    for side in ('L', 'R'):
+        report = result[side] = dict(status='held', stations={}, reasons=[])
+        samples = [measurements[k].get(side, {}) for k in ('reference','control','repeat')]
+        if any(s.get('status')!='measured' or not s.get('arcs') or
+               not 30. <= s.get('width_px',0.) <= pixels*.45 for s in samples):
+            report['reasons'].append('missing visible eyelid margins')
+            continue
+        width = min(s['width_px'] for s in samples)
+        changes = []
+        for station in ('left','center','right'):
+            rows = report['stations'][station] = {}
+            for margin in ('top','low','gap'):
+                locations = [s['arcs'][station][margin] for s in samples]
+                _require(all(math.isfinite(v) and abs(v)<=1 for v in locations), 'Invalid lid observation')
+                ref, first, repeat = locations
+                noise = abs(first-repeat)
+                # Account for the native landmark grid and the independent repeat.
+                floor = max(.003, .75/width, 2.*noise)
+                errors = [ref-first, ref-repeat]
+                direction = 1 if min(errors)>floor else -1 if max(errors)<-floor else 0
+                rows[margin] = dict(errors=errors, noise=noise, floor=floor, direction=direction)
+            gap, low, top = rows['gap'], rows['low'], rows['top']
+            if not gap['direction'] or gap['direction']!=low['direction']:
+                report['reasons'].append('inconsistent lower margin at '+station)
+            elif (top['direction'] and max(map(abs,top['errors'])) >= min(map(abs,low['errors']))):
+                report['reasons'].append('upper margin dominates at '+station)
+            else:
+                changes.append(low['direction']*min(map(abs,low['errors']+gap['errors'])))
+        if report['reasons']:
+            continue
+        if min(changes) < 0 < max(changes):
+            report['reasons'].append('conflicting arc motion')
+            continue
+        # The smallest supported movement bounds the first calibration step.
+        gap_px = min(map(abs,changes))*width
+        step = min(.32, gap_px * 1024./pixels * .056)
+        if step < .025:
+            report['reasons'].append('below the response floor')
+            continue
+        report.update(status='trial_only', error_px=gap_px, step=round(math.copysign(step,changes[0]),6))
+    return result
+
+
+def lid_trial(fit, row, index, proof, scale=1.):
+    """Recompute a proposal from the registered control pair at absolute, bounded gain."""
+    _require(row['dna']==fit['dna']==proof['dna'] and proof['version']==fit['materials']['version'],
+             'Different head or optical materials')
+    _require(math.isfinite(scale) and 0 < scale <= 1.5, 'Invalid lower lid gain')
+    pose = hashlib.sha256(json.dumps(row,sort_keys=True,allow_nan=False).encode()).hexdigest()
+    view = next((v for v in proof['views'].values() if v['index']==index), None)
+    _require(view is not None, 'No measurements on this camera')
+    frames = view['frames']
+    _require(view['staged_row']==pose and view['index']==index and
+             frames['reference']==fit['materials']['inputs']['photos'][index] and
+             _digest(frames['control']) and _digest(frames['repeat']), 'Different eye camera or expression')
+    proposal = lid_proposal(view['measurements'],pixels=proof['gate'])
+    _require(proposal==view['lids'], 'Changed eye measurements')
+    result = row['raw'].copy()
+    for side, trial in proposal.items():
+        if trial['status']=='trial_only':
+            result.update(lower_lid(result, side, min(.42,max(-.42,trial['step']*scale))))
+    _require(result!=row['raw'], 'No supported lower lid movement')
+    return result

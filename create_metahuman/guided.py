@@ -1046,6 +1046,7 @@ def draw(layout, context):
             photo.operator('cm.fit_photo', text='Fit Starting Face from Photo', icon='IMAGE_DATA')
             photo.prop(f,'photo_fit_precision')
             photo.prop(f,'photo_fit_optics')
+            photo.prop(f,'photo_fit_makeup')
             if f.photo_fit_precision:
                 photo.prop(f,'photo_fit_scalp_outline')
                 if f.generated_head:photo.prop(f,'photo_mesh_depth_source')

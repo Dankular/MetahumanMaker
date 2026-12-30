@@ -483,6 +483,8 @@ class CM_Features(bpy.types.PropertyGroup):
     eye_sclera_exposure: FloatProperty(name='Sclera Exposure',default=1,min=-3,max=3)
     eye_iris_radius: FloatProperty(name='Iris Size',default=.16,min=.08,max=.28)
     portrait_eye_strength: FloatProperty(name='Iris Relief',default=.6,min=0,max=1)
+    photo_fit_makeup: BoolProperty(name='Measure Makeup',default=True,
+        description='Measure lips, brows, upper and lower liner and wings in each real reference separately')
     photo_fit_optics: BoolProperty(name='Fit Iris & Tear Film',default=True,
         description='Check each eye independently, retaining visible iris samples from real references')
     eye_native_enabled: BoolProperty(name='Creator Eye Appearance',default=False)

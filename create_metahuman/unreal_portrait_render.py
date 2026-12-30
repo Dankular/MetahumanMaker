@@ -77,6 +77,38 @@ def _expose(lens, bias=2.4):
     lens.post_process_blend_weight = 1.0
 
 
+def refresh_face(unreal, face):
+    """Refresh the dynamic face proxy in the capture tick without changing its final slots.
+
+    An editable head can keep alternating between two cached eye tangent
+    streams even with identical poses. Re-register one *existing* transient
+    override, before any render command, to rebuild the face proxy. Never
+    flip global skin-cache or ray-tracing switches, touch an asset, or
+    resize the override list of a face that has no dynamic eye overrides.
+    """
+    if face is None:
+        return False
+    names = list(map(str, face.get_material_slot_names()))
+    if names.count('eyeLeft_shader_shader')!=1 or names.count('eyeRight_shader_shader')!=1:
+        return False
+    slots = [names.index('eye'+side+'_shader_shader') for side in ('Left','Right')]
+    before = list(face.get_editor_property('override_materials'))
+    if any(i>=len(before) or not isinstance(before[i],unreal.MaterialInstanceDynamic)
+           or face.get_material(i)!=before[i] for i in slots):
+        return False
+    if before[slots[0]] == before[slots[1]]:
+        raise ValueError('The eye materials must be independent')
+    index = slots[0]
+    try:
+        face.set_material(index,None)
+    finally:
+        face.set_material(index,before[index])
+    if (list(face.get_editor_property('override_materials'))!=before or
+            any(face.get_material(i)!=before[i] for i in slots)):
+        raise RuntimeError('Face changed while refreshing the capture')
+    return True
+
+
 def from_camera(path, at, ahead, down, focal, bias=1.7, hidden=(), ray_tracing=False, persist=False,
                 resolution=SIZE, history=3, width=None):
     """One picture from a solved camera: where it was, which way it looked, focal length in pixels of a SIZE picture."""
@@ -212,6 +244,9 @@ def capture_actor(unreal, actor, file, *, bias=0., width=1408, height=2048):
     rt = u.SystemLibrary.get_console_variable_int_value('r.RayTracing') > 0
     selected = u.get_editor_subsystem(u.EditorActorSubsystem).get_selected_level_actors()
     try:
+        faces = [f for f in actor.get_components_by_class(u.SkeletalMeshComponent) if f.get_name()=='Face']
+        if len(faces)==1:
+            refresh_face(u,faces[0])
         from_camera(destination.as_posix(),camera['at'],camera['ahead'],camera['down'],camera['focal'],
                     bias=bias,ray_tracing=rt,persist=True,resolution=height,width=width,history=16)
     finally:

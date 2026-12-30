@@ -37,7 +37,7 @@ def stamp(context):
     models = Path(bpy.path.abspath(f.model_dir))
     resources = [(name, (models / name).stat().st_size, (models / name).stat().st_mtime_ns)
                  for name in ('gnm_head.npz', 'head_sparse_68.txt', 'face_landmarker.task')]
-    return (s.project_dir, s.part, s.character_name, f.generated_head_height,f.photo_fit_precision,f.photo_fit_scalp_outline,f.photo_fit_optics,
+    return (s.project_dir, s.part, s.character_name, f.generated_head_height,f.photo_fit_precision,f.photo_fit_scalp_outline,f.photo_fit_optics,f.photo_fit_makeup,
             str(models.resolve()), f.inference_python, resources,
             head_model.coefficients(f).tolist(), [(c.key, c.value) for c in f.face_controls],
             [(o.as_pointer(), geometry_stamp(context, o)) if o else None for o in objects])
@@ -131,7 +131,7 @@ def start(context, filename=None, *, multiview=False):
     initial = head_model.coefficients(f).tolist()
     request.write_text(json.dumps({'photo': str(photo.resolve()), 'models': str(models.resolve()),
                                   'initial': initial, 'parent': os.getpid(),'precision':f.photo_fit_precision,'scalp_outline':f.photo_fit_scalp_outline,
-                                  'portrait_optics':f.photo_fit_optics, **extra}), encoding='utf-8')
+                                  'portrait_optics':f.photo_fit_optics, 'portrait_makeup':f.photo_fit_makeup, **extra}), encoding='utf-8')
     environment = os.environ.copy()
     environment.update(OPENBLAS_NUM_THREADS='4', OMP_NUM_THREADS='4')
     with (folder / 'worker.log').open('w', encoding='utf-8') as log:

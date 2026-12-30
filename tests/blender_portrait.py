@@ -3,13 +3,74 @@ from pathlib import Path
 import hashlib
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import bpy
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import create_metahuman as maker
-from create_metahuman import eye_appearance, portrait_optics_nodes, skin_uv
+from create_metahuman import eye_appearance, portrait_optics_nodes, portrait_transport_nodes, skin_uv
+
+
+def check_transport(obj, directory):
+    material = bpy.data.materials.new('Prepared skin')
+    material.use_nodes = True
+    obj.data.materials.append(material)
+    tree = material.node_tree
+    shader = next(n for n in tree.nodes if n.type=='BSDF_PRINCIPLED')
+    shader.inputs['Subsurface Weight'].default_value = .06
+    shader.inputs['Subsurface Scale'].default_value = .025
+    color = tree.nodes.new('ShaderNodeTexImage')
+    color.image = bpy.data.images.new('Authored skin',width=16,height=16)
+    tree.links.new(color.outputs[0],shader.inputs['Base Color'])
+    normal = tree.nodes.new('ShaderNodeNormalMap')
+    tree.links.new(normal.outputs[0],shader.inputs['Normal'])
+    original = len(tree.nodes)
+    mask = np.ones((24,32),np.float32)
+    mask[:4] = 0.
+    direction = np.stack((mask,mask,.2*mask),-1)
+    path = directory/'portrait-fields.npz'
+    np.savez(path,support=mask,tangent=direction,confidence=mask,
+             curvature=mask*0.,thickness=mask*.01)
+    result = dict(portrait_skin=dict(fields=dict(file=path.name)),
+                  outputs={path.name:hashlib.sha256(path.read_bytes()).hexdigest()})
+    scene = SimpleNamespace(cm_settings=SimpleNamespace(result=obj,detail=None,part='HEAD'),cm_features=None)
+    def mount():
+        state = dict(stamp=dict(role='HEAD'))
+        portrait_transport_nodes.install(scene,state,directory,result,color.image)
+        assert state['portrait_transport']['count']==1,state['portrait_transport']
+        assert shader.inputs['Normal'].links[0].from_node==normal
+        assert shader.inputs['Base Color'].links[0].from_node==color
+        for key in portrait_transport_nodes._outputs(shader):
+            assert shader.inputs[key].is_linked
+        tangent = shader.inputs['Tangent'].links[0].from_node
+        assert tangent.direction_type=='UV_MAP' and tangent.uv_map==obj.data.uv_layers.active.name
+        image = portrait_transport_nodes._texture(tree).image
+        assert image.packed_file and image.alpha_mode=='CHANNEL_PACKED'
+        pixels = np.array(image.pixels).reshape(24,32,4)
+        assert np.isclose(pixels[1,2,2],.2) and pixels[1,2,3]<1.
+        assert pixels[-1,2,2]==0. and pixels[-1,2,3]==1.
+        return state,image
+    one,first = mount()
+    count = len(tree.nodes)
+    two,second = mount()
+    assert first!=second and len(tree.nodes)==count
+    portrait_transport_nodes.restore(scene,two,validate=True)
+    portrait_transport_nodes.restore(scene,two)
+    assert portrait_transport_nodes._texture(tree).image==first
+    portrait_transport_nodes.restore(scene,one)
+    assert not shader.inputs['Subsurface Scale'].is_linked
+    assert not shader.inputs['Anisotropic Rotation'].is_linked
+    assert not shader.inputs['Tangent'].is_linked
+    assert len(tree.nodes)==original
+    source = tree.nodes.new('ShaderNodeValue')
+    tree.links.new(source.outputs[0],shader.inputs['Subsurface Scale'])
+    shader.inputs[portrait_transport_nodes._outputs(shader)[0]].default_value = .1
+    state = dict(stamp=dict(role='HEAD'))
+    portrait_transport_nodes.install(scene,state,directory,result,color.image)
+    assert state['portrait_transport']['count']==0
+    assert shader.inputs['Subsurface Scale'].links[0].from_node==source
 
 
 def prepared_eye():
@@ -52,6 +113,7 @@ def prepared_eye():
 def check(directory):
     scene = bpy.context.scene
     assert scene.cm_features.portrait_region == 'AUTO'
+    assert scene.cm_features.photo_fit_makeup
     assert scene.cm_face_review.portrait_depth == 1.
     assert not scene.cm_face_review.look_portrait
     from create_metahuman import native_face_review as review
@@ -108,6 +170,7 @@ def check(directory):
         assert len(tree.nodes) == base
         assert shader.inputs['Coat Weight'].default_value == original
         assert not shader.inputs['Normal'].is_linked
+    check_transport(obj,directory)
     print('Portrait integration passed',bpy.app.version_string)
 
 

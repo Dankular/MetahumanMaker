@@ -48,6 +48,11 @@ def run(request, folder):
         from photo_precision_core import scalp_observation
         views[0]['scalp']=scalp_observation(np.asarray(image),pixels)
     eye_views = [(np.asarray(image), pixels)] if request.get('portrait_optics') else []
+    makeup_views = []
+    if request.get('portrait_makeup'):
+        from portrait_pigment import observe
+        makeup_views.append(dict(role='primary', name='Primary', sha256=eye_guidance['reference_sha256'],
+                                 **observe(image,pixels)))
     review_views = []
     supporting = request.get('supporting_photos', [])
     if supporting:
@@ -70,6 +75,10 @@ def run(request, folder):
                     raise ValueError(entry['name'] + ': use a close neutral, closed-mouth view')
                 observed = (points[list(MEDIAPIPE_68)] - [sw / 2, sh / 2]) * [1, -1] / max(sw, sh)
                 views.append(dict(name=entry['name'], target=observed.tolist(), generated=entry['generated']))
+                if makeup_views and not entry['generated']:
+                    makeup_views.append(dict(role='support', name=entry['name'],
+                                             sha256=hashlib.sha256((folder / entry['file']).read_bytes()).hexdigest(),
+                                             **observe(photo,points)))
                 if eye_views and not entry['generated']:
                     eye_views.append((np.asarray(photo), points))
                 if request.get('precision') and request.get('scalp_outline'):
@@ -100,6 +109,8 @@ def run(request, folder):
                   reference='reference.png', status='complete',
                   before_rms_pixels=result['before_rms'] * max(width, height),
                   after_rms_pixels=result['after_rms'] * max(width, height))
+    if makeup_views:
+        result['portrait_makeup'] = dict(schema='portrait-pigment-1',views=makeup_views)
     if eye_views:
         from portrait_optics import bake
         optics = bake(folder, eye_views)

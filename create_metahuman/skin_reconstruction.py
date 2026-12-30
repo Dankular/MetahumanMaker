@@ -781,7 +781,7 @@ def _read_result(job):
 
 def apply(context):
     global _JOB
-    from . import bake_jobs
+    from . import bake_jobs, portrait_transport_nodes
     restore_preview()
     job = _JOB
     if not job or job['scene'] != context.scene or not job['ready']:
@@ -865,9 +865,14 @@ def apply(context):
                 map_provenance.record(scene,{key:map_provenance.signature(scene,key)},origin='CUSTOM',
                     outputs={job['state']['prefix']+'_NORMAL.png'},details={job['state']['prefix']+'_NORMAL.png':detail})
             initialized_roughness_nodes(scene,job['state'])
+            if job['result'].get('portrait_skin'):
+                portrait_transport_nodes.install(scene,job['state'],folder,job['result'],_images(context)[2])
         bake_jobs.deliver({'folder':publication,'destination':folder.parent.parent/'Maps'},files,
             finalize=finalize)
     except BaseException:
+        if job['state'].get('portrait_transport'):
+            portrait_transport_nodes.restore(scene,job['state'])
+            job['state'].pop('portrait_transport',None)
         initialized_roughness_nodes(scene,job['state'],remove=True)
         for node, image in nodes:
             node.image = image
@@ -883,7 +888,7 @@ def apply(context):
 
 
 def revert(context):
-    from . import bake_jobs, character_project
+    from . import bake_jobs, character_project, portrait_transport_nodes
     s, f = context.scene.cm_settings, context.scene.cm_features
     character_project.preflight(context,s,f)
     folder = _folder(context.scene,f.skin_solver_last)
@@ -905,6 +910,7 @@ def revert(context):
             raise ValueError('Invalid skin reconstruction map history')
         if _hash(destination/name)!=sha:
             raise ValueError('The skin was edited after Apply; retain the current paint')
+    portrait_transport_nodes.restore(context.scene,state,validate=True)
     publication = folder/'revert'
     (publication/'staging/Maps').mkdir(parents=True,exist_ok=False)
     files = []
@@ -933,6 +939,7 @@ def revert(context):
                     origin='CUSTOM',outputs={state['prefix']+'_NORMAL.png'},
                     details={state['prefix']+'_NORMAL.png':state.get('previous_normal',{})})
             initialized_roughness_nodes(context.scene,state,remove=True)
+            portrait_transport_nodes.restore(context.scene,state)
         bake_jobs.deliver({'folder':publication,'destination':destination},files,
             finalize=finalize)
     except BaseException:

@@ -284,6 +284,35 @@ def mount_fields(unreal, face, live, base, version, digest, candidate, source, c
                 if mat.get_texture_parameter_value(parameter) != target:
                     raise RuntimeError('Eye texture override failed for ' + name)
                 installed.append(name)
+        if 'bent' in fields:
+            info = fields['bent']
+            head = live['mats']['']
+            base = head
+            while isinstance(base, unreal.MaterialInstanceDynamic):
+                base = base.get_editor_property('parent')
+            switch = unreal.MaterialEditingLibrary.get_material_instance_static_switch_parameter_value
+            slot = 'Bent Normal'
+            old = head.get_texture_parameter_value(slot)
+            index = slots(face, {'rough':1.})['head']
+            if (not info.get('prior') or info.get('parameter')!=slot or info.get('slot')!=index or
+                    face.get_material(index)!=head or not isinstance(head,unreal.MaterialInstanceDynamic)):
+                held['bent'] = 'unregistered visibility source'
+            elif (not old or old.get_path_name()!=info['prior'] or old.get_editor_property('srgb')
+                    or old.get_editor_property('virtual_texture_streaming')
+                    or not isinstance(base,unreal.MaterialInstanceConstant)
+                    or not switch(base,'Use Bent Normal') or switch(base,'Use Virtual Texture')):
+                held['bent'] = 'different head visibility sampler'
+            else:
+                texture = load('bent')
+                target = create_target()
+                if not target:
+                    raise RuntimeError('No linear visibility target')
+                handles.append((head,slot,old,target))
+                draw(target,texture,[])
+                head.set_texture_parameter_value(slot,target)
+                if head.get_texture_parameter_value(slot)!=target:
+                    raise RuntimeError('Head visibility binding failed')
+                installed.append('bent')
         live['maps'].update(maker_lip_wet=wet, maker_lip_dry=dry)
         live['portrait_fields'] = dict(version=version, handles=handles,
             installed=['lip_wet', 'lip_dry', *installed], held=held, source=digest)
@@ -313,7 +342,7 @@ def check_fields(live):
     data = live['portrait_fields']
     for mat, slot, _, target in data['handles']:
         if mat.get_texture_parameter_value(slot) != target:
-            raise RuntimeError('A fitted eye material was replaced')
+            raise RuntimeError('A fitted portrait field was replaced: ' + slot)
     key = ('', 'Roughness')
     weights = dict(live['previous'][key])
     if (any(weights.get(k, 0.) <= 0. for k in ('maker_lip_wet', 'maker_lip_dry'))

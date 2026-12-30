@@ -10,6 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'create_metahuman'))
 import portrait_anatomy as anatomy
+import portrait_anatomy_constraints as support
 import portrait_anatomy_ue as stage
 
 DNA = 'd' * 64
@@ -22,6 +23,40 @@ def run(section, **kwargs):
     report = anatomy.evaluate({'dna': DNA, section: dict(dna=DNA, **kwargs)})
     json.dumps(report, allow_nan=False)
     return report[section]
+
+
+class Support(unittest.TestCase):
+    def setUp(self):
+        self.v = np.vstack([POINTS[:3], POINTS[:3] + [0., 0., 1.]])
+        self.args = dict(vertices_cm=self.v, boundary=[[0, 1, 2], [3, 5, 4]],
+                         layer=[0]*3+[1]*3, point=np.arange(6),
+                         face=[[3, 4, 5]]*3+[[0, 1, 2]]*3,
+                         barycentric=np.vstack((np.eye(3), np.eye(3))),
+                         young_pa=25000., poisson=.25, interface_scale=1.)
+
+    def test_reciprocal_support_preserves_area_and_nonzero_rest(self):
+        result = support.shear_links(**self.args)
+        self.assertEqual(len(result['endpoints']), 3)
+        self.assertAlmostEqual(result['support_m2'].sum(), .00005)
+        self.assertAlmostEqual(result['stiffness_n_m'].sum(), 50.)
+        warped = self.v.copy()
+        warped[4, 2] += .2
+        summary = support.measure(result, [self.v, self.v+1., warped])
+        self.assertEqual(summary['worst_link'], [1, 4])
+        self.assertEqual(summary['worst_frame'], 2)
+        self.assertAlmostEqual(summary['max_strain'], .2)
+
+    def test_fan_uses_only_existing_support(self):
+        self.args['barycentric'][0] = [.5, .5, 0.]
+        result = support.shear_links(**self.args)
+        self.assertIn([0, 4], result['endpoints'].tolist())
+        self.assertNotIn([0, 5], result['endpoints'].tolist())
+        self.assertAlmostEqual(result['support_m2'].sum(), .00005)
+        for kwargs in (dict(poisson=.5), dict(interface_scale=0.),
+                       dict(layer=[1]*6), dict(barycentric=np.zeros((6, 3))),
+                       dict(point=[0, 1, 2, 3, 4, 4])):
+            with self.assertRaises(ValueError):
+                support.shear_links(**dict(self.args, **kwargs))
 
 
 @unittest.skipUnless(IGL, 'Install libigl in the geometry worker')

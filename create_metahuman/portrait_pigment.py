@@ -467,3 +467,157 @@ def _lip_weight(target, prior, seen, v1, v2, corners, corner_target):
         predicted_corners={s: round((corners[s] + 4) * float(corner_ratio[index]) - 4, 2) for s in "LR"},
         both_corners_supported=bool(floor[index]),
     )
+
+def observe(photo, landmarks):
+    """Single real exposure. Return observations only, never the source picture."""
+    import json
+    try:
+        records, p, source = measure_points(photo, landmarks)
+    except ValueError as exc:
+        return dict(status='held', reason=str(exc))
+    eyes = {}
+    for side in 'LR':
+        origin, axes = eye_axes(p, side)
+        if np.linalg.norm(axes[0]) < 22 or not np.isfinite(axes).all():
+            eyes[side] = dict(skip='insufficient eye width')
+            continue
+        _, records['wing'+side] = wing(source,p,side)
+        eyes[side] = probe(source,p,side)
+    # This crosses the worker boundary. Reject NaN and keep the two sides separate.
+    return json.loads(json.dumps(dict(status='observed', regions=records, eyes=eyes),
+        allow_nan=False,default=lambda value: value.tolist()))
+
+
+def native_curves(uv, d, *, lower=True):
+    """Bind installed template landmark IDs to this head's own bottom-up vertex UVs."""
+    uv = np.array(uv, dtype=float, copy=True)
+    if uv.shape!=(24049,2) or not np.isfinite(uv).all():
+        raise ValueError('Expected native LOD0 face coordinates')
+    uv[:,1] = 1.-uv[:,1]
+    uv *= 1024.
+    def curve(name):
+        ids = np.asarray(d[name]["vIDs"])
+        if (ids.ndim!=1 or not ids.size or ids.dtype.kind not in 'ui' or
+                ids.min()<0 or ids.max()>=len(uv)):
+            raise ValueError('Invalid native landmarks for '+name)
+        return uv[ids]
+
+    result = {}
+    for part in ("upper", "lower"):
+        curves = [curve("crv_lip_" + part + "_outer_" + s) for s in "rl"]
+        if part == "upper":
+            curves.extend(curve("crv_lip_philtrum_" + s) for s in "rl")
+        result[part] = np.vstack(curves)
+        result[part + "_seal"] = uv[d["inner_lips"][part + "lip_zipper"]]
+    for side, full in [("L", "left"), ("R", "right")]:
+        result["lid" + side] = curve("crv_eyelid_upper_" + side.lower())
+        result["edge" + side] = curve("crv_outer_eyelid_edge_" + full + "_upper")
+        result["brow" + side] = curve("brow_middle_line_" + side.lower())
+        if lower:
+            result["low"+side] = curve("crv_eyelid_lower_"+side.lower())
+            result["outer"+side] = curve("crv_outer_eyelid_edge_"+full+"_lower")
+    return result
+
+
+def calibrate(base, curves, reference, observed, previous):
+    """Calibrate per-zone signed linear pigment against a matched neutral trial."""
+    base = np.asarray(base)
+    if base.shape!=(1024,1024,3) or not np.isfinite(base).all():
+        raise ValueError('Missing neutral colour atlas')
+    ref,p,photo = reference
+    measured,q,render = observed
+    ref, measured = ref.copy(), measured.copy()
+    masks = vermilion(curves)
+    fields = {}
+    regions = {}
+    for name, mask in masks.items():
+        if min(ref[name]["confidence"], measured[name]["confidence"]) < 0.2:
+            regions[name] = dict(reference=ref[name], observed=measured[name], skip="unreliable lip", texels=0)
+            continue
+        gain = lip_feedback(ref[name], measured[name], previous.get(name,{}).get("gain", [0.0, 0.0, 0.0]))
+        fields[name] = mask[:, :, None] * base * gain
+        regions[name] = dict(reference=ref[name], observed=measured[name], gain=gain.tolist())
+    for side in "LR":
+        liner, tail, brow = [k + side for k in ("liner", "wing", "brow")]
+        _, ref[tail] = wing(photo, p, side)
+        _, measured[tail] = wing(render, q, side)
+        masks[liner], masks[tail], fit = eyeliner(curves, side, ref[tail], measured[tail])
+        observed = np.maximum(0.5, measured[liner].get("rgb", [1.0] * 3))
+        desired = np.array(ref[liner].get("rgb", [1.0] * 3))
+        absorption = (1.0 - np.power(np.clip(desired / observed, 0.001, 1.0), 2.1)).clip(0.82, 0.98)
+        neutral = np.array([0.984, 0.952, 0.875])
+        absorption = np.maximum(absorption, neutral)
+        if ref[tail]["extent"] == 0:
+            # A bare eyelid or a subtle lash root does not support heavy eyeliner.
+            absorption *= np.clip((ref[liner].get("depth", 0.0) - 0.24) / 0.42, 0.0, 1.0)
+            if not np.any(absorption):
+                masks[liner][:] = 0.0
+        if measured[liner]["confidence"] < 0.2 or ref[liner]["confidence"] < 0.2:
+            masks[liner][:] = 0.0
+        for key in (liner, tail):
+            regions[key] = dict(reference=ref[key], observed=measured[key], fit=fit)
+            fields[key] = -masks[key][:, :, None] * np.maximum(0.0, np.minimum(base - 0.009, base * absorption))
+        masks[brow], fields[brow] = neutral_brow(base, curves[brow])
+        regions[brow] = dict(reference=ref[brow], observed=measured[brow], method="remove_baked_pigment")
+        if ref[brow]["confidence"] < 0.2:
+            masks[brow][:] = 0.0
+    for key in fields:
+        if np.count_nonzero(masks[key]>.08)<12:
+            regions[key].update(skip='insufficient observed support',texels=0)
+            fields[key] = np.zeros_like(base)
+    return masks, fields, regions
+
+
+def lid_finish(base, curves, reference, observed, inherited, plan):
+    """Measure the lower lash line and replace only a supported existing wing."""
+    _,p,photo = reference
+    _,q,render = observed
+    result = {}
+    evidence = {}
+    for side in "LR":
+        ref = probe(photo, p, side)
+        current = probe(render, q, side)
+        evidence[side] = dict(reference=ref, render=current)
+        lower, sweep = fit(ref, current)
+        line, tail, wing = "lower" + side, "sweep" + side, "wing" + side
+        plan["regions"][line] = lower
+        plan["regions"][tail] = sweep
+        if "skip" not in lower:
+            mask = lower_mask(curves, side, lower)
+            if np.count_nonzero(mask > 0.035) < 18:
+                lower["skip"] = "insufficient lower eyeliner support"
+            else:
+                result[line] = -mask[:, :, None] * np.maximum(base - 0.012, 0) * np.array([1.0, 0.958, 0.86])
+                if np.any((mask > 0) & np.any(inherited.get("liner" + side, np.zeros(3)) != 0, axis=-1)):
+                    raise ValueError("Lower pigment overlaps upper liner")
+        if wing not in inherited:
+            sweep["skip"] = "no prior wing"
+        if "skip" not in sweep:
+            result[tail] = sweep_field(curves, side, sweep, plan["regions"][wing], inherited[wing], base)
+    return result, evidence
+
+
+def field_file(path,field):
+    """Uncompressed half-float RGB for the UE material's linear delta samplers."""
+    import struct
+    field = np.asarray(field)
+    if (field.ndim!=3 or field.shape[2]!=3 or min(field.shape[:2])<=0
+            or not np.isfinite(field).all() or abs(field).max()>65504):
+        raise ValueError('Expected finite half-float RGB')
+    h,w,_ = field.shape
+    def attr(name,kind,val):
+        return name+b'\0'+kind+b'\0'+struct.pack('<I',len(val))+val
+    box = struct.pack('<iiii',0,0,w-1,h-1)
+    channels = b''.join(c+b'\0'+struct.pack('<iB3xii',1,0,1,1) for c in (b'B',b'G',b'R'))+b'\0'
+    header = (struct.pack('<II',20000630,2)+attr(b'channels',b'chlist',channels)
+              +attr(b'compression',b'compression',b'\0')+attr(b'dataWindow',b'box2i',box)
+              +attr(b'displayWindow',b'box2i',box)+attr(b'lineOrder',b'lineOrder',b'\0')
+              +attr(b'pixelAspectRatio',b'float',struct.pack('<f',1.))
+              +attr(b'screenWindowCenter',b'v2f',b'\0'*8)
+              +attr(b'screenWindowWidth',b'float',struct.pack('<f',1.))+b'\0')
+    with path.open('wb') as stream:
+        stream.write(header)
+        stream.write((len(header)+h*8+np.arange(h,dtype='<u8')*(8+w*6)).tobytes())
+        for i,line in enumerate(field):
+            stream.write(struct.pack('<ii',i,w*6))
+            stream.write(line.T[::-1].astype('<f2').tobytes())

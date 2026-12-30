@@ -43,7 +43,9 @@
 !/tests/portrait_fit_regression.py
 !/tests/portrait_optics_validation.py
 !/tests/portrait_runtime.py
+!/tests/portrait_stage.py
 !/tests/blender_portrait.py
+!/tests/blender_portrait_transport.py
 !/tests/native_assembly_memory.py
 !/tests/photo_multiview.py
 !/tests/photo_eyes.py

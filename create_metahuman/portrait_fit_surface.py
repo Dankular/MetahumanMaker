@@ -335,6 +335,37 @@ def check_views(views):
     return report
 
 
+def bridge_windows(views, steps_mm):
+    """Bound a vertical bridge-root move with a fixed tip in registered views.
+
+    A positive step lowers the root and shortens the nose. Each observation
+    bounds the full detector-window length error in pixels, render minus
+    reference. The allowed open interval must improve *every* repeat. This
+    directional test never replaces the post-render checks in shape_ready.
+    """
+    steps = _finite(steps_mm)
+    if not views or steps.ndim!=1 or not len(steps) or len(np.unique(steps))!=len(steps):
+        raise ValueError('Provide cameras and distinct bridge steps')
+    lower,upper = -np.inf,np.inf
+    trials = {str(float(mm)):{} for mm in steps}
+    for key,view in views.items():
+        bounds = _finite(view['length_error_px'])
+        scale = float(view['px_per_mm'])
+        if (not np.isfinite(scale) or scale<=0 or bounds.ndim!=2 or not len(bounds)
+                or bounds.shape[1]!=2 or np.any(bounds[:,0]>bounds[:,1])):
+            raise ValueError('Invalid registered window bounds')
+        # |e - s*x| < |e| iff x is strictly between 0 and 2*e/s.
+        lower = max(lower,min(0.,2*float(bounds.max())/scale))
+        upper = min(upper,max(0.,2*float(bounds.min())/scale))
+        for mm in steps:
+            # The signed gain is monotone over each interval for a fixed step.
+            gain = np.abs(bounds)-np.abs(bounds-scale*mm)
+            trials[str(float(mm))][key] = gain.min(1).tolist()
+    return dict(interval_mm=[lower,upper] if lower<upper else None,
+                supported_mm=[float(mm) for mm in steps if lower<mm<upper],
+                worst_per_repeat_px=trials)
+
+
 def shape_ready(tag, checks):
     """A pitch sweep and clay control precede chin or nasal edits. No view voting."""
     required = {'pitch','clay'} if tag in ('bridge','nose','tip','chin') else set()

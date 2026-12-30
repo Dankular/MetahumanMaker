@@ -130,6 +130,19 @@ class Geometry(unittest.TestCase):
         self.assertLess(layer['delta_cm'][0][1],0)
         self.assertLessEqual(abs(layer['delta_cm'][0][1]),.10)
 
+    def test_continuous_bridge_interval_preserves_all_window_extremes(self):
+        views = dict(main=dict(length_error_px=[[-4,-2],[-5,-1]],px_per_mm=4.),
+                     shoulder=dict(length_error_px=[[-6,-3]],px_per_mm=3.))
+        steps = [-.5,-.4,0.,.1]
+        check = surface.bridge_windows(views,steps)
+        self.assertEqual(check['interval_mm'],[-.5,0.])
+        self.assertEqual(check['supported_mm'],[-.4])
+        self.assertEqual(check['worst_per_repeat_px']['-0.5']['main'],[2.,0.])
+        views['shoulder']['length_error_px'].append([.01,2.])
+        self.assertIsNone(surface.bridge_windows(views,steps)['interval_mm'])
+        views['shoulder']['length_error_px'] = [[-1.,.01]]
+        self.assertIsNone(surface.bridge_windows(views,steps)['interval_mm'])
+
     def test_bridge_veto_by_one_window_or_camera(self):
         views = [view(self.base,{'bridge':[0]},role) for role in ('primary','shoulder')]
         views[1]['camera']['at'][0] = 1.

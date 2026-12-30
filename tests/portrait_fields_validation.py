@@ -11,9 +11,54 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'create_metahuman'))
 import portrait_fields as fields
 import portrait_fields_strain as strain
 import portrait_skin as skin
+import portrait_transport as transport
 
 
 class Surface(unittest.TestCase):
+    def test_native_bend_preserves_authored_visibility_and_protection(self):
+        support = np.ones((8,16),np.float32)
+        support[:2] = 0.
+        original = np.tile(np.array([.8,.5,.9,.45],np.float32),(8,16,1))
+        normal = np.tile(np.array([0.,0.,1.],np.float32),(8,16,1))
+        data = dict(bent=normal,access=np.ones_like(support),support=support)
+        np.testing.assert_array_equal(transport.native(data,original),original)
+        normal[:] = [0.,.6,.8]
+        data['access'][:,4:8] = .25
+        out = transport.native(data,original)
+        np.testing.assert_array_equal(out[:2],original[:2])
+        np.testing.assert_allclose(out[3,0], [.74,.8,.82,.45],atol=1.e-6)
+        np.testing.assert_allclose(out[3,4], [.74,.8,.82,.25],atol=1.e-6)
+        np.testing.assert_allclose(np.linalg.norm(out[...,:3]*2-1,axis=-1),1.,atol=1.e-6)
+        self.assertTrue((out[...,3]<=original[...,3]).all())
+        normal[3,5,2] = -.8
+        with self.assertRaises(ValueError):
+            transport.native(data,original)
+
+    def test_direction_is_axial_and_sss_limit_uses_same_world_units(self):
+        weight = np.ones((8,14),np.float32)
+        tangent = np.stack((weight,weight,.22*weight),axis=2)
+        data = dict(tangent=tangent,support=weight,confidence=weight.copy(),
+                    curvature=weight*0.,thickness=weight*.4)
+        data['thickness'][:,2] = .02
+        data['curvature'][:,3] = 20.
+        data['confidence'][:,4] = .5
+        data['thickness'][:,4] = .001
+        weight[:,5] = 0.
+        data['thickness'][:,5] = .001
+        a = transport.principled(data,.05,[1.,.35,.2])
+        np.testing.assert_allclose(a[0,0],[.5,0.,.22,1.],atol=1e-6)
+        np.testing.assert_allclose(a[0,2:6,3],[.2,.5,1.,1.],atol=1e-6)
+        self.assertEqual(a[0,5,2],0.)
+        tangent[...,:2] *= -1.
+        data['thickness'] *= 10.
+        data['curvature'] /= 10.
+        b = transport.principled(data,.5,[1.,.35,.2])
+        np.testing.assert_allclose(a,b,atol=1.e-6)
+        neutral = transport.principled(data,0.,[1.,.35,.2])
+        self.assertTrue((neutral[...,3]==1.).all())
+        with self.assertRaises(ValueError):
+            transport.principled(data,-1.,[1.,1.,1.])
+
     def test_isolated_direct_and_indirect(self):
         h = np.zeros((32,48),np.float32)
         h[10:20,16] = .8
