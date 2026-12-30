@@ -274,3 +274,150 @@ def lid_trial(fit, row, index, proof, scale=1.):
             result.update(lower_lid(result, side, min(.42,max(-.42,trial['step']*scale))))
     _require(result!=row['raw'], 'No supported lower lid movement')
     return result
+
+
+def lid_response(measurements, tracked, *, pixels=2048):
+    """Distinguish movement on the original lid edge from a fresh detector fit.
+
+    Each aperture is measured in widths of the original eye. Use both candidate
+    exposures, protect the opposite margin, and report detector disagreement.
+    Missing tracks and unstable glints prevent further adjustment.
+    """
+    proposal = lid_proposal(measurements,pixels=pixels)
+    result = {}
+    for side in ('L','R'):
+        base = measurements['control'][side]
+        view = tracked.get(side,{})
+        test = proposal[side]
+        row = result[side] = dict(status='held', stations={}, reasons=[], disagreement=[], applied=False)
+        if test['status']!='trial_only':
+            row['reasons'].extend(test['reasons'])
+            continue
+        if not view.get('one_stable_reflection'):
+            row['reasons'].append('unstable catchlight')
+        axis = base['down']
+        _require(len(axis)==2 and abs(math.hypot(*axis)-1.)<.00001, 'Invalid eye roll')
+        limits = []
+        for pos, key in [('left','left'),('center','mid'),('right','right')]:
+            report = row['stations'][pos] = {}
+            def along(tag,margin):
+                d = view.get(tag,{}).get('lid_motion_px',{}).get(margin+'_'+key)
+                if d is None:
+                    return None
+                _require(len(d)==2 and math.hypot(*d)<=.12*base['width_px'], 'Lost lid track')
+                return sum(a*b for a,b in zip(axis,d))
+            samples = [(along(k,'top'),along(k,'low')) for k in ('repeat','candidate','again')]
+            if any(None in pair for pair in samples):
+                row['reasons'].append('unobserved '+pos)
+                continue
+            (u,v),(t,l),(x,y) = samples
+            noise = max(abs(u),abs(v),abs(t-x),abs(l-y))
+            floor = max(.5,noise*3.)
+            targets = [err*base['width_px'] for err in test['stations'][pos]['gap']['errors']]
+            motion = [l-t,y-x]
+            gain = min(abs(goal)-abs(goal-change) for goal in targets for change in motion)
+            margin = max(abs(t),abs(x))
+            report.update(target_px=targets, lower_px=[l,y], upper_px=[t,x], gap_px=motion,
+                          minimum_gain_px=gain, noise_px=noise, threshold_px=floor)
+            if noise>.65 or margin>max(.5,3.*abs(u)) or gain<=floor:
+                row['reasons'].append('unstable or regressed '+pos)
+            else:
+                limits.append(min(abs(q) for q in targets)/max(abs(q) for q in motion))
+            direct = [measurements[k][side].get('arcs',{}).get(pos,{}).get('gap')
+                      for k in ('candidate','again')]
+            if any(value is None for value in direct):
+                row['disagreement'].append(pos)
+                continue
+            detected = [(a-base['arcs'][pos]['gap'])*base['width_px'] for a in direct]
+            report['redetected_gap_px'] = detected
+            if any(a*b<=0 or abs(a-b)>max(1.,3.*noise) for a,b in zip(detected,motion)):
+                row['disagreement'].append(pos)
+        if not row['reasons']:
+            row['status']='tracking_only' if row['disagreement'] else 'measured'
+            row['additional_gain_bound']=min(1.5,min(limits))
+            row['step']=test['step']
+    return result
+
+
+def neck_registration(registration, observations, neck, posed_camera, *, maximum_deg=2.):
+    """Constrain roll about the fitted nose ray using two independent neck rows.
+
+    The prior native trial measured each row twice. Protect its control error
+    without optimizing over either the jaw or the three reserved neck rows.
+    Rotate the camera axes in place. The centre of projection and field of
+    view stay fixed. Only a new native capture can confirm the result.
+    """
+    import numpy as np
+    from scipy.optimize import minimize_scalar
+    from scipy.spatial.transform import Rotation
+
+    camera = registration['camera']
+    focal = float(camera['f'])
+    centre = np.asarray(camera['centre'], float)
+    keys = ('right','down','ahead')
+    def axes(c):
+        basis = np.stack([c[k] for k in keys])
+        _require(np.allclose(basis@basis.T, np.eye(3), atol=1e-5) and
+                 np.linalg.det(basis)<0 and c['f']==focal and c['focal']==camera['focal'],
+                 'Different camera basis or field of view')
+        return basis
+
+    neutral, posed = axes(camera), axes(posed_camera)
+    _require(registration['registration_supported'] and not registration['mirrored_input']
+             and focal>0 and 0<maximum_deg<=3 and len(neck)==2 and centre.shape==(2,),
+             'Expected an unmirrored, registered profile and two neck constraints')
+    anchors = registration['anchors']
+    targets = {k:np.asarray(observations[k][:2],float) for k in anchors}
+    points = {k:targets[k]+row['error_px'] for k,row in anchors.items()}
+    nose = np.r_[points['tip']-centre,focal]
+    nose /= np.linalg.norm(nose)
+    values = np.asarray([[s[k] for k in ('y','reference','control','repeat','candidate','again')]
+                         for s in neck], float)
+    y,ref,original,repeat,first,second = values.T
+    _require(np.isfinite(values).all() and y[1]-y[0]>=2 and
+             np.max(abs(first-second))<=1 and np.max(abs(original-repeat))<=1,
+             'Unstable or overlapping registration samples')
+    control_error = np.minimum(abs(original-ref),abs(repeat-ref))
+
+    def turn(angle):
+        return Rotation.from_rotvec(nose*np.radians(angle)).as_matrix()
+
+    def move(points,Q):
+        xy = np.asarray(points)-centre
+        r = np.column_stack((xy,np.full(len(xy),focal))) @ Q.T
+        _require(np.all(r[:,2]>0),'Neck or anchor left the camera')
+        return centre + r[:,:2]*(focal/r[:,2:])
+
+    def cost(angle):
+        Q = turn(angle)
+        errors = []
+        for x in first,second:
+            a,b = move(np.column_stack((x,y)),Q)
+            # Intersect the rotated observed segment with the same scan lines.
+            if b[1]-a[1]<=1:
+                return float('inf')
+            at_y = a[0]+(y-a[1])*(b[0]-a[0])/(b[1]-a[1])
+            errors.extend(abs(at_y-ref)-control_error)
+        return float(max(errors))
+
+    solve = minimize_scalar(cost, bounds=(-maximum_deg,maximum_deg), method='bounded')
+    _require(solve.success and abs(solve.x)<maximum_deg-.0001 and solve.fun<=.25
+             and cost(0)>solve.fun+.25,'No bounded improvement of both neck constraints')
+    Q = turn(solve.x)
+    moved = move(list(points.values()),Q)
+    checks = {}
+    for (name,row),pt in zip(anchors.items(),moved):
+        error = pt-targets[name]
+        radial = float(np.linalg.norm(error))
+        _require(radial<=2*float(row['sigma_px']),'Registration lost '+name)
+        checks[name] = dict(row,error_px=error.tolist(),radial_px=radial)
+    right,down,ahead = Q @ neutral
+    yaw = math.atan2(ahead[0],-ahead[1])
+    horizontal = np.array([math.cos(yaw),math.sin(yaw),0])
+    angles = np.degrees([yaw,math.asin(ahead[2]),math.atan2(down@horizontal,right@horizontal)]).tolist()
+    def change(view,basis):
+        return dict(view,angles=angles,**dict(zip(keys,(Q@basis).tolist())))
+    registration = dict(registration,anchors=checks,camera=change(camera,neutral),
+                        neck_rows=y.tolist(),roll_delta_deg=float(solve.x),
+                        worst_constraint_delta_px=solve.fun,contour_approved=False)
+    return dict(registration=registration,candidate=change(posed_camera,posed))

@@ -13,6 +13,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'create_metahuman'))
 import portrait_runtime as runtime
 import portrait_runtime_surfaces as surface
+import portrait_streaming as streaming
 
 DNA = 'd' * 64
 
@@ -81,6 +82,64 @@ class Fit(unittest.TestCase):
 
 
 class Metrics(unittest.TestCase):
+    def test_virtual_exact_page_return_after_cut(self):
+        y,x = np.indices((32,32))
+        texture = np.stack((x%2,y%2,(x+y)%2),axis=-1).astype('f4')
+        frame = dict(uv=np.array([[.5,.5],[3.5,2.5]])/32,
+                     derivatives=np.zeros((2,2,2)),seam=np.array([True,False]))
+        cut = dict(frame,uv=frame['uv']+.5,cut=True)
+        replay = streaming.replay(texture,[frame,frame,cut,cut],tile=8,border=1,capacity=1,uploads=1)
+        self.assertFalse(replay['native_counter'])
+        self.assertEqual(replay['page_bytes'],800)
+        self.assertEqual([r['unique_misses'] for r in replay['frames']],[1,0,1,0])
+        cold,warm,other,_ = replay['frames']
+        self.assertEqual(cold['fallback_samples'],2)
+        self.assertEqual(cold['requested_mip'],[2,0,0])
+        self.assertEqual(cold['available_mip'],[0,0,2])
+        self.assertGreater(cold['error']['total']['seam']['rmse'][0],0.)
+        self.assertEqual(warm['error']['total']['interior']['rmse'],[0.,0.,0.])
+        self.assertTrue(other['cut'])
+        filtered = dict(frame,derivatives=np.full((2,2,2),.2))
+        test = streaming.replay(texture,[filtered],tile=8,border=1)['frames'][0]
+        self.assertEqual(test['fallback_samples'],0)
+        self.assertEqual(test['requested_mip'],[0,0,2])
+        self.assertGreater(test['error']['mip_only']['seam']['rmse'][0],0.)
+
+    @unittest.skipUnless(importlib.util.find_spec('igl'), 'Optional Embree')
+    def test_perspective_footprint_and_duplicate_uvs(self):
+        camera = dict(at=[0,0,0],right=[1,0,0],down=[0,1,0],ahead=[0,0,1],focal=64.)
+        vertices = np.array([[-1,-1,2],[1,-1,2],[1,1,2],[-1,1,2]])
+        faces = np.array([[0,1,2],[0,2,3]])
+        uv = ((vertices[:,:2]+1.)/2.)[faces]
+        row = streaming.project(vertices,faces,uv,camera,width=64,step=3)
+        np.testing.assert_allclose(row['derivatives'][:,0,0],1./64.,rtol=1.e-6)
+        np.testing.assert_allclose(row['derivatives'][:,1,1],1./64.,rtol=1.e-6)
+        self.assertFalse(row['seam'].any())
+        uv[1] *= .5
+        split = streaming.project(vertices,faces,uv,camera,width=64,step=3)
+        self.assertTrue(split['seam'].any() and (~split['seam']).any())
+        dense = streaming.project(vertices,faces,uv,camera,width=64,step=3,refine_seams=True)
+        self.assertGreater(dense['seam'].sum(),split['seam'].sum())
+        self.assertEqual(dense['regular'].sum(),len(split['uv']))
+        field = np.zeros((32,32,1),np.float32)
+        before,after = [streaming.replay(field,[row],tile=8,border=1)['frames'][0] for row in (split,dense)]
+        for key in ('samples','unique_misses','fallback_samples','requested_mip'):
+            self.assertEqual(before[key],after[key])
+
+    def test_decoder_capture_leak_and_repeat_guard(self):
+        error = dict(pixels=50,rmse=1.,predicted_vs_repeat=2.,mean_prior_rmse=3.,
+                     repeat_rmse=1.5,bright_luma_rmse=.5,bright_luma_repeat=1.)
+        audit = dict(inputs=dict(dna=DNA),folds=dict(first=dict(train=['a'],holdout=['b'],
+                     cost=dict(weights_bytes=160),results=dict(b=dict(nose=error)))))
+        frames = dict(a=dict(view='front'),b=dict(view='side'))
+        result = streaming.heldout(audit,frames,dict(first=['view']))
+        self.assertFalse(result['native_replacement'])
+        self.assertFalse(result['folds']['first']['tests']['b']['nose']['within_repeat'])
+        self.assertTrue(result['folds']['first']['tests']['b']['nose']['highlights_within_repeat'])
+        frames['b']['view'] = frames['a']['view']
+        with self.assertRaisesRegex(ValueError, 'Leaked'):
+            streaming.heldout(audit,frames,dict(first=['view']))
+
     def test_csv_timing_channels_and_lod(self):
         stream = io.StringIO('ID,GPU,Wall,LOD\n5,2,4,0\n6,4,25,1\n')
         with patch('builtins.open', return_value=stream):
@@ -107,6 +166,18 @@ class Metrics(unittest.TestCase):
         self.assertEqual(result['pairs'][2]['misses'], 2)
         self.assertEqual(result['pairs'][0]['interior_error']['maximum'], 0.)
         self.assertAlmostEqual(result['pairs'][0]['seam_error']['maximum'], .12)
+        trace = dict(resident=control,virtual=virtual,budget_ms=16.,counter_scope='global',hardware='fixture')
+        with self.assertRaisesRegex(ValueError,'face-scoped'):
+            streaming.measured(trace)
+        trace['counter_scope']='face'
+        with self.assertRaisesRegex(ValueError,'native measurements'):
+            streaming.measured(trace)
+        for r in control+virtual:
+            r['requested_mip']=0
+        measured = streaming.measured(trace)
+        self.assertTrue(measured['native_counter'])
+        self.assertEqual(measured['pairs'][2]['served_mip'],1)
+        self.assertEqual(measured['pairs'][2]['requested_mip'],0)
         virtual[0]['texels_per_mm'] = 2.
         with self.assertRaisesRegex(ValueError, 'comparator'):
             check('textures', resident=control, virtual=virtual, budget_ms=16.)

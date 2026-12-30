@@ -258,3 +258,41 @@ def capture_actor(unreal, actor, file, *, bias=0., width=1408, height=2048):
         raise RuntimeError('Unreal failed to export the fitted PNG at the requested size')
     return dict(file=str(destination), camera=camera, width=width, height=height,
                 exposure=bias, ray_tracing=rt, history=16)
+
+
+def key_position(center, position, camera, azimuth):
+    """Rotate a temporary panel around the gaze midpoint at constant distance."""
+    if not math.isfinite(azimuth) or abs(azimuth)>155:
+        raise ValueError('Key angle out of range')
+    front, right, down = [camera[k] for k in ('ahead','right','down')]
+    if (not all(len(a)==3 and abs(math.hypot(*a)-1.)<.001 for a in (front,right,down))
+            or max(abs(sum(x*y for x,y in zip(a,b))) for a,b in
+                   [(front,right),(front,down),(right,down)])>.001):
+        raise ValueError('A calibrated camera basis is required')
+    d = math.dist(center,position)
+    if not 10.<d<1000.:
+        raise ValueError('Verify the panel position in centimetres')
+    angle = math.radians(azimuth)
+    axis = [-a*math.cos(angle)+b*math.sin(angle)-.12*c for a,b,c in zip(front,right,down)]
+    return [x+y*d/math.hypot(*axis) for x,y in zip(center,axis,strict=True)]
+
+
+def move_key(unreal, face, actor, camera, azimuth):
+    """Return a restore handle for a private movable rectangle. Does not change power."""
+    if not actor.get_component_by_class(unreal.RectLightComponent):
+        raise ValueError('Expected the temporary soft key')
+    start = actor.get_actor_location()
+    rotation = actor.get_actor_rotation()
+    xyz = lambda v:[v.x,v.y,v.z]
+    pivots = [xyz(face.get_bone_transform('FACIAL_'+s+'_Eye').translation) for s in 'LR']
+    center = [(x+y)*.5 for x,y in zip(*pivots)]
+    target = unreal.Vector(*key_position(center,xyz(start),camera,azimuth))
+    turn = unreal.MathLibrary.find_look_at_rotation(target,unreal.Vector(*center))
+    try:
+        actor.set_actor_location_and_rotation(target,turn,False,True)
+        if (actor.get_actor_location()-target).length()>.001:
+            raise RuntimeError('The key did not move to its registered position')
+    except BaseException:
+        actor.set_actor_location_and_rotation(start,rotation,False,True)
+        raise
+    return actor,start,rotation

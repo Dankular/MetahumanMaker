@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'create_metahuman'))
 import portrait_fit as fit
 import portrait_fit_surface as surface
+import portrait_profile as profile
 
 
 def camera():
@@ -29,6 +30,71 @@ def receipt(v):
 def paired():
     return dict(reference=[0.,0.],control=[4.,5.],repeat=[4.1,5.1],
                 candidate=[2.,3.],again=[2.1,3.1])
+
+
+class ProfileRegistration(unittest.TestCase):
+    def fixture(self, side="R", mirrored=False):
+        # Synthetic Y-up dimensions and independently specified pinhole camera.
+        s = 1 if side == "L" else -1
+        xyz = np.array([[7*s, -2, 1], [8*s, 1, -1], [7*s, 4, .4],
+                        [4*s, 3.5, 8], [2*s, -2, 9], [0, .8, 11.5]])
+        j = {side+"_Ear": [7*s, 1, 0], side+"_Eye": [3*s, 3, 8],
+             "C_LipUpper": [0, -2., 10], "C_LipLower": [0, -2.4, 10]}
+        mesh = "head_lod0_mesh"
+        labels = {"crv_ear_outer_helix": dict(mesh=mesh, vIDs=[2, 1, 0]),
+                  "pt_eye_corner_outer": dict(mesh=mesh, vID=3),
+                  "pt_mouth_corner": dict(vID=4)}
+        native = {k+"_"+side.lower(): value for k, value in labels.items()}
+        yaw = -73*s
+        angle = np.deg2rad(yaw)
+        c, t = np.cos(angle), np.sin(angle)
+        basis = np.array([[c, t, 0], [0, 0, -1], [t, -c, 0]])
+        expected = {"Ear": j[side+"_Ear"], "Ear2": xyz[2], "EyeCornerOuter": xyz[3],
+                    "tip": xyz[5], "LipCorner": xyz[4], "Ear4": xyz[0],
+                    "pupil": [3*s, 3, 9.22], "lipSeam": [0, -2.2, 10.6]}
+        observed = {}
+        for name, pos in expected.items():
+            q = basis@(np.asarray(pos)[[0, 2, 1]]-[0, 5, 1]) + [0, 0, 80]
+            x, y = 210 + q[:2]*1120/q[2]
+            observed[name] = [420-x if mirrored else x, y, 2.]
+        landmarks = np.zeros((478, 2))
+        landmarks[[33, 263, 1]] = [[160, 170], [240, 170], [200-60*s, 210]]
+        if mirrored:
+            landmarks[:, 0] = 420-landmarks[:, 0]
+        return dict(vertices=xyz, joints=j, template=native, observations=observed,
+                    landmarks=landmarks, yaw=-yaw if mirrored else yaw, roll=0.,
+                    width=420, focal=1120., mirrored=mirrored, expected=side)
+
+    def test_both_sides_and_mirrored_coordinates(self):
+        for side in ("R", "L"):
+            a = profile.register(**self.fixture(side))
+            b = profile.register(**self.fixture(side, True))
+            for row in (a, b):
+                self.assertEqual(row["side"], side)
+                self.assertTrue(row["registration_supported"], row["failures"])
+                self.assertFalse(row["contour_approved"])
+                self.assertLess(max(v["radial_px"] for v in row["anchors"].values()), .001)
+            for key in ("right", "down", "ahead", "at", "focal"):
+                np.testing.assert_allclose(a["camera"][key], b["camera"][key], atol=1e-6)
+
+    def test_holdouts_cannot_steer_camera(self):
+        clean = profile.register(**self.fixture())
+        for key in ("Ear4", "pupil", "lipSeam"):
+            trial = self.fixture()
+            trial["observations"][key][0] += 18
+            changed = profile.register(**trial)
+            self.assertEqual(changed["camera"], clean["camera"])
+            self.assertEqual(changed["failures"], [key])
+            self.assertFalse(changed["registration_supported"])
+
+    def test_ambiguous_mirror_and_crossed_ear_rejected(self):
+        for invalid in (dict(mirrored=None), dict(expected="L"), dict(yaw=0), dict(yaw=-75)):
+            with self.assertRaises(ValueError):
+                profile.register(**dict(self.fixture(), **invalid))
+        v = self.fixture()
+        v["vertices"][:3, 0] *= -1
+        with self.assertRaises(ValueError):
+            profile.register(**v)
 
 
 class Geometry(unittest.TestCase):

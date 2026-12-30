@@ -56,6 +56,16 @@ fit["render"] = portrait_pipeline.verify_capture(fit, capture)
 | L26–L28 | `portrait_anatomy_ue` stages Chaos Flesh in a commandlet. `portrait_anatomy` checks continuous contacts, cage histories and paired deformation training data. | Named colliding regions, inversion and overlap checks, timing and eligibility by clip |
 | L29–L30 | `portrait_runtime_surfaces` extends vellus coverage and subdivides geometry with skin weights. `unreal_portrait` transfers native groom roots. | Counts, binding target, silhouette errors, continuity and LOD evidence |
 
+## Profile registration and stage measurements
+
+Run `portrait_profile.register` on the unmirrored head crop, with a known mirror flag if the source was flipped. It uses surface points on the same anatomical side as the detected turn. Ear, eye, nose and lip anchors drive the camera. The lower ear, pupil and lip seam are independent checks. Keep the annotated and fitted rows separate. Unsupported sides, inconsistent landmarks and bound hits hold the trial.
+
+If the jaw improves while neck registration slips, `portrait_pipeline.neck_registration` can refine the camera about the projected nose tip. Use only two measured neck stations and reserve at least three others for confirmation. Capture the old camera twice and the new one twice with the same pose, lighting and materials. Keep the original camera until the withheld measurements and images pass. Geometry trials need another set of captures with the camera fixed.
+
+Use `portrait_measurements.visibility_regions` on two original and two fitted frames at each key position. Restore the same key between trials with `unreal_portrait_render`. Read the rendered texture back as linear RGBA and compare it to the baked data before judging the lit effect. A change below the repeated-frame noise cannot demonstrate stronger creases.
+
+`portrait_streaming` projects the actual UVs for a controlled camera path. Page demand, mip selection and cache misses in this replay are estimates. Pair native timings with the same cameras before selecting virtual textures. On Windows, `portrait_measurements.time_editor` accepts a caller-provided PresentMon executable and the editor PID. It uses the process filter, keeps each swap chain separate and flags missing GPU timing. This measures the editor's frame cost. A shader comparison requires matched on and off captures.
+
 ## Interpreting the report
 
 A prepared field may be absent from an Unreal material. The capture records `mounted` and `prepared_only` separately. Scattering controls require a supported material, and an open surface cannot provide calibrated tissue thickness. An offline decoder, simulated test cage or training experiment cannot establish the cost or stability of a live rig. The production deformation path stays unchanged until validated with paired native captures.

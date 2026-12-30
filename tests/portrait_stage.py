@@ -13,6 +13,7 @@ import portrait_makeup as mu
 import portrait_pigment as pigment
 import portrait_pipeline as pipeline
 import portrait_dna_writer as writer
+import portrait_measurements as measurements
 from unreal_portrait_render import refresh_face
 
 
@@ -21,6 +22,32 @@ def digest(row):
 
 
 class FitStage(unittest.TestCase):
+    def test_registration_respects_neck_and_keeps_projection_centre(self):
+        camera = dict(role='profile',at=[0,5,0],right=[1,0,0],down=[0,0,-1],ahead=[0,-1,0],
+                      focal=3520.,f=1760.,centre=[256.,256.])
+        anchors = dict(tip=dict(error_px=[0.,0.],sigma_px=3.),
+                       ear=dict(error_px=[0.,0.],sigma_px=8.))
+        prior = dict(camera=camera,anchors=anchors,registration_supported=True,mirrored_input=False)
+        observations = dict(tip=[311.,244.],ear=[154.,296.])
+        rows = [dict(y=y,reference=312.,control=312.1,repeat=312.15,
+                     candidate=315.,again=315.05) for y in (414.,423.)]
+        args = [prior,observations,rows,camera]
+        result = pipeline.neck_registration(*args)
+        new = result['candidate']
+        check = result['registration']
+        for k in ('at','focal','f'):
+            self.assertEqual(camera[k],new[k])
+        self.assertAlmostEqual(check['anchors']['tip']['radial_px'],0.)
+        self.assertLess(check['worst_constraint_delta_px'],.25)
+        self.assertFalse(check['contour_approved'])
+        self.assertFalse('angles' in camera)
+        self.assertNotEqual(camera['down'],new['down'])
+        with self.assertRaisesRegex(ValueError,'bounded'):
+            pipeline.neck_registration(*args,maximum_deg=.45)
+        for option in (dict(again=290.),dict(y=414.),dict(control=float('nan'))):
+            with self.assertRaises(ValueError):
+                pipeline.neck_registration(prior,observations,[rows[0],dict(rows[1],**option)],camera)
+
     def test_hidden_and_malformed_eyes_do_not_supply_pigment(self):
         from PIL import Image
         frame = Image.new('RGB',(128,128))
@@ -63,6 +90,28 @@ class FitStage(unittest.TestCase):
         f.values.pop()
         self.assertFalse(refresh_face(Engine,f))
         self.assertEqual(f.log,[2,2])
+
+    def test_cross_stream_timing(self):
+        src = b'Application,ProcessID,SwapChainAddress,MsBetweenPresents,MsGPUTime\n'
+        src += b'UnrealEditor.exe,75,A,9,7\nUnrealEditor.exe,75,B,32,14\n'
+        src += b'UnrealEditor.exe,75,A,11,8\nUnrealEditor.exe,75,B,36,NA\n'
+        a,b = measurements.present_trace(src,75,budget_ms=33.)['streams']
+        self.assertEqual(a['metrics']['gpu_ms']['maximum'],8.)
+        self.assertEqual(b['unavailable']['gpu_ms'],[1])
+        self.assertNotIn('gpu_ms',b['metrics'])
+        self.assertEqual(b['missed_budget'],[1])
+        with self.assertRaises(ValueError):
+            measurements.present_trace(src,74,budget_ms=33.)
+
+    def test_visibility_uses_both_exposures(self):
+        p=np.full((478,2),128.)
+        p[33,0],p[263,0]=48.,205.
+        frame=np.full((256,256),117,np.uint8)
+        pair=[frame,frame,frame-3,frame-3]
+        row=measurements.visibility_regions(pair,p)['regions']['nose']
+        self.assertEqual(row['darker'],row['pixels'])
+        pair[3]=frame
+        self.assertEqual(measurements.visibility_regions(pair,p)['regions']['nose']['darker'],0)
 
     def test_patch_layout_limits(self):
         layout = [22.]
