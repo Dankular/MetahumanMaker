@@ -21,6 +21,7 @@
 !/tools/
 /tools/*
 !/tools/build.py
+!/tools/build_editor_bridge.py
 !/tools/build_groom_alembic.py
 !/tools/package_files.py
 !/tools/verify_package.py
@@ -45,6 +46,13 @@
 !/tests/portrait_runtime.py
 !/tests/portrait_stage.py
 !/tests/portrait_jaw_regression.py
+!/tests/portrait_eye_bracket.py
+!/tests/portrait_surface_response.py
+!/tests/native_install.py
+!/tests/portrait_surface_limits_regression.py
+!/tests/portrait_surface_scatter.py
+!/tests/portrait_anatomy_support.py
+!/tests/portrait_vellus.py
 !/tests/portrait_anatomy_muscles.py
 !/tests/portrait_surface_probes.py
 !/tests/portrait_fold_aperture_regression.py

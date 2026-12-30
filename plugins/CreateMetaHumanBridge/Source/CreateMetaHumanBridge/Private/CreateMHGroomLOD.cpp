@@ -22,6 +22,15 @@
 #include "Misc/SecureHash.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 
+bool UCreateMHGroomLibrary::RequestPortraitGroomLOD(UGroomComponent* Component, int32 Level)
+{
+    if (!IsInGameThread() || !IsValid(Component) || !Component->IsRegistered() ||
+        !IsValid(Component->GroomAsset) || Level < -1 || Level >= Component->GetNumLODs())
+        return false;
+    Component->SetForcedLOD(Level);
+    return Component->GetForcedLOD() == Level;
+}
+
 FString UCreateMHGroomLibrary::CaptureGroomRepresentationState(UGroomComponent* Component)
 {
     if (!IsInGameThread() || !Component || !Component->IsRegistered()) return TEXT("");

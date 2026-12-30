@@ -26,6 +26,25 @@ def clear(x):
 
 
 class Temple(unittest.TestCase):
+    def test_only_a_common_small_socket_translation_justifies_requery(self):
+        import copy
+        import unreal_portrait_appearance as api
+        home=dict(lod=0,eyes={s:dict(translation=[x,0.,0.],rotation=[1.,0.,0.,0.],material=dict(iris=1.))
+                          for s,x in zip('LR',[-3.,3.])},lights=dict(key=dict(position=[0.,40.,0.],power=1.)))
+        self.assertFalse(api.transient_registration(home,home))
+        moved=copy.deepcopy(home)
+        for eye in moved['eyes'].values():
+            eye['translation'][2]-=.002
+        self.assertTrue(api.transient_registration(home,moved))
+        moved['lights']['key']['power']=1.001
+        self.assertFalse(api.transient_registration(home,moved))
+        moved['lights']['key']['power']=1.
+        moved['eyes']['R']['material']['iris']=.99
+        self.assertFalse(api.transient_registration(home,moved))
+        moved['eyes']['R']['material']['iris']=1.
+        moved['eyes']['R']['translation'][2]=0.
+        self.assertFalse(api.transient_registration(home,moved))
+
     def test_matched_not_mirrored(self):
         for side in ("R", "L"):
             original, first, others, ref = data(side)

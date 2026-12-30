@@ -1,4 +1,5 @@
 #include "CreateMHCharacterLibrary.h"
+#include "CreateMHTextureProbe.h"
 
 #include "Animation/MorphTarget.h"
 #include "Components/ExternalMorphSet.h"
@@ -237,6 +238,7 @@ public:
 
     void ShutdownModule() override
     {
+        UCreateMHTextureProbe::ReleaseProfiler();
         FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
         Previews.Empty();
     }

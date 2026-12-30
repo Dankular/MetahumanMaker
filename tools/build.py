@@ -10,6 +10,7 @@ from package_files import files, PACKAGE_SLUG, BRIDGE_PACKAGE_NAME
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--addon-only',action='store_true',help='Keep already published native bridge archives unchanged')
+parser.add_argument('--bridge-engine',default='5.8',choices=('5.8','5.9'),help='Engine minor version of the compiled plugin directory')
 args=parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
@@ -34,7 +35,7 @@ report = {
 print(json.dumps(report, indent=2))
 
 # Package an already compiled editor bridge. Run UAT BuildPlugin first.
-plugin = destination / "CreateMetaHumanBridge-UE5.8"
+plugin = destination / ("CreateMetaHumanBridge-UE"+args.bridge_engine)
 if not args.addon_only and (plugin / "Binaries/Win64/UnrealEditor-CreateMetaHumanBridge.dll").is_file():
     built_descriptor = json.loads((plugin / 'CreateMetaHumanBridge.uplugin').read_text(encoding='utf-8'))
     source_descriptor = json.loads((root / 'plugins/CreateMetaHumanBridge/CreateMetaHumanBridge.uplugin').read_text(encoding='utf-8'))
@@ -42,7 +43,7 @@ if not args.addon_only and (plugin / "Binaries/Win64/UnrealEditor-CreateMetaHuma
         if built_descriptor[key] != source_descriptor[key]:
             raise RuntimeError('Compiled bridge does not match the source descriptor: '+key)
     bridge_version = built_descriptor['VersionName']
-    output = destination / (BRIDGE_PACKAGE_NAME + '-UE5.8-' + bridge_version + '.zip')
+    output = destination / (BRIDGE_PACKAGE_NAME + '-UE' + args.bridge_engine + '-' + bridge_version + '.zip')
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(plugin.rglob("*")):
             relative = path.relative_to(plugin)

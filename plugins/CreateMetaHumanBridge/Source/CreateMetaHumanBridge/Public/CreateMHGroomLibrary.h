@@ -35,6 +35,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "MetaHuman Maker|Groom")
     static FString CaptureGroomRepresentationState(UGroomComponent* Component);
 
+    /** Request a component LOD for a temporary inspection. Use -1 to release.
+     *  Inspect the selected group LOD after rendering and restore the old request.
+     */
+    UFUNCTION(BlueprintCallable, Category = "MetaHuman Maker|Groom")
+    static bool RequestPortraitGroomLOD(UGroomComponent* Component, int32 Level);
+
     UFUNCTION(BlueprintCallable, Category = "MetaHuman Maker|Groom")
     static UGroomComponent* FindBlueprintGroomTemplate(UBlueprint* Blueprint, FName ComponentName);
 

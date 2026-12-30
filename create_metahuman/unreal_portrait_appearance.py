@@ -22,6 +22,39 @@ def _near(a, b, tol):
     return len(a) == len(b) == 3 and math.dist(a, b) <= tol
 
 
+def transient_registration(expected, observed):
+    """Allow one fresh evaluation after a submillimetre socket lag, never its use as evidence.
+
+    The next observation still has to match exactly. Do not retry a different
+    eye shader, light setup, or pose.
+    """
+    if expected == observed or set(expected) != set(observed):
+        return False
+    if any(expected[k] != observed[k] for k in expected if k not in ('eyes','lights')):
+        return False
+    if set(expected['eyes']) != {'L','R'} or expected['lights'].keys() != observed['lights'].keys():
+        return False
+    if expected['eyes'].keys() != observed['eyes'].keys():
+        return False
+    shift = []
+    for side, before in expected['eyes'].items():
+        now = observed['eyes'][side]
+        if (dict(now,translation=before['translation'],rotation=before['rotation']) != before
+                or not _near(before['translation'],now['translation'],.005)
+                or len(before['rotation']) != 4 or len(now['rotation']) != 4
+                or not math.dist(before['rotation'],now['rotation']) <= .00001):
+            return False
+        shift.append([a-b for a,b in zip(now['translation'],before['translation'])])
+    if not _near(*shift,.0001):
+        return False
+    for name,before in expected['lights'].items():
+        now = observed['lights'][name]
+        if (dict(now,position=before['position']) != before
+                or not _near(before['position'],now['position'],.005)):
+            return False
+    return True
+
+
 def stabilize(unreal, mount, registration, proof, spawned):
     """Match the exact camera on two checked native captures after a camera switch.
 

@@ -40,16 +40,14 @@ def bridge_path(f):
     # Agent/background callers may start a workflow before that timer runs.
     from . import setup_paths
     setup_paths.resolve(f)
-    default=Path(bpy.path.abspath(f.model_dir)).parent/'dist/CreateMetaHumanBridge-UE5.8'
-    candidates=[default]
-    # Native body shaping does not require optional GNM weights. Discover its
-    # bridge independently even when a candidate model directory is incomplete.
-    candidates.extend(Path(item['model_dir']).parent/'dist/CreateMetaHumanBridge-UE5.8'
-                      for item in setup_paths.candidates() if item.get('model_dir'))
-    for candidate in candidates:
-        if (candidate/'CreateMetaHumanBridge.uplugin').is_file() and (candidate/'Binaries/Win64/UnrealEditor-CreateMetaHumanBridge.dll').is_file():
-            return candidate
-    return default
+    from . import native_install
+    settings=getattr(getattr(f,'id_data',None),'cm_settings',None)
+    if settings is None:
+        settings=getattr(bpy.context.scene,'cm_settings',None)
+    engine=bpy.path.abspath(getattr(settings,'unreal_engine_dir','') or native_install.engine_default())
+    roots=[Path(bpy.path.abspath(f.model_dir)).parent,Path(__file__).resolve().parents[1]]
+    roots.extend(Path(item['model_dir']).parent for item in setup_paths.candidates() if item.get('model_dir'))
+    return native_install.discover(engine,roots)
 
 
 def running():

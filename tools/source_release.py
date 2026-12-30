@@ -12,7 +12,7 @@ from package_files import files, PACKAGE_SLUG, PROJECT_NAME
 
 
 TOOLS = (
-    'build.py', 'build_groom_alembic.py', 'package_files.py', 'verify_package.py',
+    'build.py', 'build_editor_bridge.py', 'build_groom_alembic.py', 'package_files.py', 'verify_package.py',
     'source_release.py', 'setup_surface_solver.py', 'setup_models.py',
     'provision_optional.py',
     'convert_gnm_decoder.py', 'provision_material_decoder.py',
@@ -38,6 +38,13 @@ PUBLIC_FILES = (
     'tests/portrait_runtime.py',
     'tests/portrait_stage.py',
     'tests/portrait_jaw_regression.py',
+    'tests/portrait_eye_bracket.py',
+    'tests/portrait_surface_response.py',
+    'tests/native_install.py',
+    'tests/portrait_surface_limits_regression.py',
+    'tests/portrait_surface_scatter.py',
+    'tests/portrait_anatomy_support.py',
+    'tests/portrait_vellus.py',
     'tests/portrait_anatomy_muscles.py',
     'tests/portrait_surface_probes.py',
     'tests/portrait_fold_aperture_regression.py',

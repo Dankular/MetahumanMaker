@@ -17,6 +17,22 @@ Use the **release add-on ZIP** for Blender. GitHub's automatic source-code ZIP a
 
 An Unreal build/patch mismatch can require rebuilding the bridge. Other platforms are not certified by the Windows launch package. Resource use depends on source density, subdivisions, texture resolution and optional backends; start at modest settings and use the add-on's memory/disk estimates.
 
+## Build the local portrait fork for Unreal 5.9
+
+The upstream download below contains the upstream feature set. For the portrait workflow, build this checkout using the Windows C++ toolchain for your Unreal installation. From the repository root in PowerShell, run the following commands with your engine root.
+
+```powershell
+$engine = Join-Path $HOME 'Epic Games/UE_5.9'
+python tools/build_groom_alembic.py --engine $engine
+python tools/build_editor_bridge.py --engine $engine
+python tools/build.py --bridge-engine 5.9
+python tools/verify_package.py dist/metahuman_maker-0.347.0.zip
+```
+
+The build tool creates an isolated project under `build` and stages the editor modules and matching source in `dist/CreateMetaHumanBridge-UE5.9`. It never builds against your level. An existing engine-specific directory must contain only that bridge. The packaged plugin is for a Windows editor and includes the runtime source. Compile with your game target for standalone distribution. Install the Blender ZIP from this build and extract the matching bridge under the project's Plugins directory while the editor is closed. Use a single bridge installation per project.
+
+New scenes check common Windows and per-user installations. The bridge search validates the selected Unreal build ID and both DLLs before choosing an automatic candidate. Existing project paths and explicit overrides take priority. For a manually installed add-on, set the Bridge Folder to the extracted folder containing `CreateMetaHumanBridge.uplugin`. A patched engine can require recompilation.
+
 ## 1. Install the Blender add-on
 
 1. Download [`metahuman_maker-0.347.0.zip`](https://github.com/TREE-Ind/MetahumanMaker/releases/download/v0.347.0/metahuman_maker-0.347.0.zip) from the [public preview release](https://github.com/TREE-Ind/MetahumanMaker/releases/tag/v0.347.0).

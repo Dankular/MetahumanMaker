@@ -10,6 +10,7 @@ bl_info = {
 
 import json
 import traceback
+from . import native_install
 from pathlib import Path
 import bpy
 import numpy as np
@@ -100,7 +101,7 @@ class CM_Settings(bpy.types.PropertyGroup):
     unreal_engine_dir: StringProperty(
         name="Unreal Engine",
         subtype="DIR_PATH",
-        default="C:/Program Files/Epic Games/UE_5.8/",
+        default=native_install.engine_default(),
     )
     unreal_destination: StringProperty(
         name="Content Folder", default="/Game/CreateMetaHuman"
@@ -918,7 +919,7 @@ class CM_PT_bake(CM_PT_base, bpy.types.Panel):
 
 
 class CM_PT_export(CM_PT_base, bpy.types.Panel):
-    bl_label = "6 • Unreal 5.8"
+    bl_label = "6 • Unreal Engine"
     bl_idname = "CM_PT_export"
 
     def draw(self, context):

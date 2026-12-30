@@ -5,8 +5,8 @@
   "license": "MIT",
   "text_normalization": "LF for public text; vendored viewer bytes retained",
   "scope": "Original project code; separately licensed dependencies retain their notices",
-  "file_count": 591,
-  "total_bytes": 11132263,
+  "file_count": 610,
+  "total_bytes": 11235032,
   "files": {
     ".editorconfig": {
       "bytes": 265,
@@ -33,12 +33,12 @@
       "sha256": "847dbe7ea008deb6ab2250acd6fd7a89285081b1bef26a399db5ffc8e4b73359"
     },
     ".github/workflows/source-checks.yml": {
-      "bytes": 2087,
-      "sha256": "866c1045fcf27629c4c0447e209bb41a6be9eb822a2699b264294712e3ea9c78"
+      "bytes": 2453,
+      "sha256": "7cb882e5f85430e783b0dd84e8b8279567fe3057238ce0f39979d812e1da426a"
     },
     ".gitignore": {
-      "bytes": 2908,
-      "sha256": "ce7ddcea3c46be3f6151182d820791537f72d8c1e687279f3e9f1c5ade521e00"
+      "bytes": 3179,
+      "sha256": "22c1d949f9d239fe9a525f8d690b5aa25f799e7083da88c19d61e76484d801fa"
     },
     "CODE_OF_CONDUCT.md": {
       "bytes": 747,
@@ -73,8 +73,8 @@
       "sha256": "2660e472de9d3c269bdaab70535a8c9e4711b74771978d934a4d07983d48fe84"
     },
     "create_metahuman/__init__.py": {
-      "bytes": 42197,
-      "sha256": "eb9f53a86744689b9d90dee03808a597e9b3c4e657c224d3acbc269c7be6c313"
+      "bytes": 42223,
+      "sha256": "2ea1a3dcf4d3462714c35cf2976a8066d3e4eae95ae3062600d57b86881f1b31"
     },
     "create_metahuman/accurate_surface.py": {
       "bytes": 12807,
@@ -305,8 +305,8 @@
       "sha256": "de6eaf6b32e2d721313389cf9080004554d43ffb59886886da830c5637d2726f"
     },
     "create_metahuman/expressions.py": {
-      "bytes": 40371,
-      "sha256": "8853f70c1e12f8c6697c6b72f3cb2ab4dfa9c62e9124c921f7d6939df5c7005e"
+      "bytes": 40240,
+      "sha256": "cce3e258c52d9c90c2861ce0c521ddb27672c4df8ca54130fb5648710802b623"
     },
     "create_metahuman/extremity_pose_fit.py": {
       "bytes": 7463,
@@ -575,6 +575,10 @@
     "create_metahuman/native_globe_rigidity.py": {
       "bytes": 4376,
       "sha256": "b06c59e3c216d9b8d30a1c0da0a8388428e23be6b78a72c219437547cf7c9425"
+    },
+    "create_metahuman/native_install.py": {
+      "bytes": 2660,
+      "sha256": "2b800160b4c04efdb1ef1760da9cc8389e89e90be0b19dcd0f162357a4dd8a0d"
     },
     "create_metahuman/native_interval_fields.py": {
       "bytes": 5717,
@@ -864,6 +868,10 @@
       "bytes": 6893,
       "sha256": "7f6cd5102e622aa952cbecd3615edc5e3a343886178bb8e1f3a30967d127fa09"
     },
+    "create_metahuman/portrait_anatomy_support.py": {
+      "bytes": 6531,
+      "sha256": "a02e2a887d508c3993eb9e4ff40f07a7afc1f90f1928a6c126acda82332a5ce9"
+    },
     "create_metahuman/portrait_anatomy_transfer.py": {
       "bytes": 6804,
       "sha256": "04e33c9b48871fa273fa910d3dd5396d96ce472b5175c0bb5c1a370abfef2980"
@@ -907,6 +915,10 @@
     "create_metahuman/portrait_eye_alignment.py": {
       "bytes": 10585,
       "sha256": "31f94834688cadf4a544f76790bb67990246f5a015429aa1ba434f2ecaec1797"
+    },
+    "create_metahuman/portrait_eye_bracket.py": {
+      "bytes": 6317,
+      "sha256": "508371a6c962207dc7f9646263350c4c356428c3c0153ba8a2b8d69b16a393c2"
     },
     "create_metahuman/portrait_eye_cycle.py": {
       "bytes": 8228,
@@ -1009,8 +1021,8 @@
       "sha256": "5c0fc76befd271c9ba2b3d5c432d1f6c19fb3b2098e10ca67f554c95aed0bdab"
     },
     "create_metahuman/portrait_queue.py": {
-      "bytes": 33174,
-      "sha256": "65e9f76c1ae0bc0716350fe6c2025c306161b39f27517276d4766841c4077b53"
+      "bytes": 35076,
+      "sha256": "8a9d725939c4c019c23c773aa68cc906bde2736889a472215922a9cda1b334d0"
     },
     "create_metahuman/portrait_reflections.py": {
       "bytes": 12667,
@@ -1040,9 +1052,25 @@
       "bytes": 28471,
       "sha256": "32bf13f2e2eeb7d8eeff721b50c5e22b7a97233c884257c01434d9b5408e3e87"
     },
+    "create_metahuman/portrait_surface_limits.py": {
+      "bytes": 7652,
+      "sha256": "8bacd75d8fbcc49b6a87c6ae2e23df04e357c0543849ea2848c7c966f6697c37"
+    },
     "create_metahuman/portrait_surface_probes.py": {
       "bytes": 8771,
       "sha256": "44f25f8bf8bb606b94c672129bbbd17c2e71ecb2e958375018632190b7e34d78"
+    },
+    "create_metahuman/portrait_surface_response.py": {
+      "bytes": 4937,
+      "sha256": "7bcab858760f492a6e68dded1618fd3863b8af14ff7b1192c10ade047fd335e0"
+    },
+    "create_metahuman/portrait_surface_scatter.py": {
+      "bytes": 10020,
+      "sha256": "ceeb4c8f3382af6fdd569a5b4a8f7ed57787294fa7c51f33de0ff65b1600a353"
+    },
+    "create_metahuman/portrait_surface_signal.py": {
+      "bytes": 4946,
+      "sha256": "f0d3c7698d7224d7f2fba6f688453b7f602e97369ddf2be433dad979cfd35abe"
     },
     "create_metahuman/portrait_tail.py": {
       "bytes": 9179,
@@ -1063,6 +1091,14 @@
     "create_metahuman/portrait_transport_nodes.py": {
       "bytes": 11080,
       "sha256": "be245f9198426d1ad8937cd27c7b2f26c5898f43a7be1d4b6c7317b73764a98d"
+    },
+    "create_metahuman/portrait_vellus.py": {
+      "bytes": 8662,
+      "sha256": "7618ff6fb43c6b8007bf8286c39153c03e30085f65d773d2287ba468bec9d045"
+    },
+    "create_metahuman/portrait_vellus_review.py": {
+      "bytes": 1706,
+      "sha256": "8586a7b1fa497a6660b0488da203f9888bb24050ef5a547092151fb3fda6cdd9"
     },
     "create_metahuman/portrait_wing.py": {
       "bytes": 7028,
@@ -1749,8 +1785,8 @@
       "sha256": "781c41b6a368a06f533b26dcf6bcd304e759fdaed4107e48ccce5c03a020b95c"
     },
     "create_metahuman/unreal_portrait_appearance.py": {
-      "bytes": 8271,
-      "sha256": "3c0bd40200c18ae4c026cd662f021d68e195df05100d2b0a4c3c81c3b2b27666"
+      "bytes": 9792,
+      "sha256": "63e66dfc11c866cee715cb8f7b7a544c0cfcc24d6bc7f664c635a710274f7458"
     },
     "create_metahuman/unreal_portrait_assembly.py": {
       "bytes": 16297,
@@ -1997,8 +2033,8 @@
       "sha256": "69383394bc7a9638c0f245db9fcd8e91d1888d0e534df45e60d47340700b437d"
     },
     "docs/installation.md": {
-      "bytes": 8375,
-      "sha256": "f7d978dff109a7a69cae8d701a6c9a883dfedd36470e6a1cc1a36d82d7a6d6da"
+      "bytes": 9936,
+      "sha256": "0088190847b704b147b1519055d56bc389fa2d565abb2ed0895e05d17b0ddc56"
     },
     "docs/known-issues.md": {
       "bytes": 5233,
@@ -2057,8 +2093,8 @@
       "sha256": "3bdfdccd4b3e9321e7928170cba3cfd3ef08cbc962aaf5829507506752ef2c7d"
     },
     "docs/portrait-workflow.md": {
-      "bytes": 28348,
-      "sha256": "a298722e97242f563be8d32d001e6bd53b41c3eb5dba290d4cd2373983ce302c"
+      "bytes": 30669,
+      "sha256": "11632274437c706214b84c8d2e6063086fae575e9f61c228aa32e096b496d5b2"
     },
     "docs/quickstart.md": {
       "bytes": 4536,
@@ -2105,8 +2141,8 @@
       "sha256": "29e88f9c0c21270ed3e667c4de90d1035d4780aced34d54b8af939d90cdf4bf7"
     },
     "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Private/CreateMHCreatorArmCorrectives.cpp": {
-      "bytes": 17730,
-      "sha256": "91173546651e06ef02ec486dd4eb5fe288b1f57c30a194dad952b677bd287e65"
+      "bytes": 17814,
+      "sha256": "07852323116939f241326ad9a85dc40be1db151c568eea09f4cfd59abb118750"
     },
     "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Private/CreateMHDrivenTargets.cpp": {
       "bytes": 13083,
@@ -2125,8 +2161,8 @@
       "sha256": "dabc9a55f2dd2c299b8de929cbac382436d8c06bcfca1760c402887e9a8f90d3"
     },
     "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Private/CreateMHGroomLOD.cpp": {
-      "bytes": 26313,
-      "sha256": "5e58b19881149f897dee003634a9b0f7a170cef056c3e19d2be25e43e4ddf398"
+      "bytes": 26689,
+      "sha256": "2e5472c7367eeb0325c242ad8c6f17a34a6b2adc628c35731ba6497fb4cf2343"
     },
     "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Private/CreateMHGroomLibrary.cpp": {
       "bytes": 16852,
@@ -2139,6 +2175,10 @@
     "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Private/CreateMHSkinLibrary.cpp": {
       "bytes": 8764,
       "sha256": "57343096c7ceac429ac87db04cd084e1a6a5137980313fe5bdbef2d76697886f"
+    },
+    "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Private/CreateMHTextureProbe.cpp": {
+      "bytes": 9995,
+      "sha256": "8a4351f614baec3afe453a73d1470d06c8586f0baa3bbce2a91f53e3158b3426"
     },
     "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Public/CreateMHArtistLibrary.h": {
       "bytes": 1085,
@@ -2161,12 +2201,16 @@
       "sha256": "4ef45a624c0eac6187962f3bdc0aefde5a7563a9e581a046f5fd8d7058fa37ec"
     },
     "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Public/CreateMHGroomLibrary.h": {
-      "bytes": 2691,
-      "sha256": "2e8f44380059a0f1b57da3b19d339e1eafa1266877fb407a77ed8dbd685f7e6b"
+      "bytes": 3014,
+      "sha256": "2acf46e54933c563e8e0f44921124d9b3e8e9c03ac365bcb127e772c0400856a"
     },
     "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Public/CreateMHSkinLibrary.h": {
       "bytes": 908,
       "sha256": "ceaf48644fbf8c0286341cb2b7b094fe5a941edca8f2d5700225597951c60c11"
+    },
+    "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanBridge/Public/CreateMHTextureProbe.h": {
+      "bytes": 1841,
+      "sha256": "c689e03d77c949305f9bd810a24a5eef18eb2cb97ec04695e2b36395015abc88"
     },
     "plugins/CreateMetaHumanBridge/Source/CreateMetaHumanRuntime/CreateMetaHumanRuntime.Build.cs": {
       "bytes": 313,
@@ -2220,6 +2264,10 @@
       "bytes": 9691,
       "sha256": "b76392158e4f0651aa452356d76ac46ca82d3111e3070e12df58b4762debd3c8"
     },
+    "tests/native_install.py": {
+      "bytes": 2105,
+      "sha256": "ad010b9787f3e41f6f7a83d22a8dce999fa4d293921dae5fd7c09696ca1b5d16"
+    },
     "tests/photo_eyes.py": {
       "bytes": 1873,
       "sha256": "7aeaeb5495b8ac1202247e441186a3038737a2936aff31024ff0820ce4ec74f4"
@@ -2252,9 +2300,17 @@
       "bytes": 4418,
       "sha256": "5a499ec1670d6f40c194bc4cbc378dbd1c47db99cd237599e5676d6ce685fa21"
     },
+    "tests/portrait_anatomy_support.py": {
+      "bytes": 2732,
+      "sha256": "24ae2dd963aa9c5adb7d5002586d7f7832853d80023b098d92a30ba3574384f8"
+    },
     "tests/portrait_contact_regression.py": {
       "bytes": 2255,
       "sha256": "e525acdd7454b1cf7b0545bd1dac6f2b84e863c2d104c4fbaf43232a2d0fc109"
+    },
+    "tests/portrait_eye_bracket.py": {
+      "bytes": 3099,
+      "sha256": "849bc20a88057188b58a1d9650db53bc6f42a6ca9ba7bd4760b3b441d93547f4"
     },
     "tests/portrait_fields_validation.py": {
       "bytes": 12887,
@@ -2300,25 +2356,45 @@
       "bytes": 47594,
       "sha256": "895ff24289987274dbf99cc0d5e727cf7765798d0760c4a2b952ce56526da298"
     },
+    "tests/portrait_surface_limits_regression.py": {
+      "bytes": 3627,
+      "sha256": "ccb8111e7ef6aafcd6f682decbc9443e25ff7a79f417eec17f960b3b77050b77"
+    },
     "tests/portrait_surface_probes.py": {
-      "bytes": 3309,
-      "sha256": "6c50b69de2146a9ce63109daf3e557fe44d483af82b5b436238699dbe8a999a2"
+      "bytes": 5172,
+      "sha256": "dcd34064ee8efa30ed204229ced6293ffc34f9e47dfc118bb48516d7b78b7b94"
+    },
+    "tests/portrait_surface_response.py": {
+      "bytes": 2240,
+      "sha256": "d84880e0de6ede1ede03dfceace60d41607da35cd4c4dd6257fd5853a72046f3"
+    },
+    "tests/portrait_surface_scatter.py": {
+      "bytes": 3300,
+      "sha256": "95a07081cdd16feee7ef12fdce96c490bd29e352ec5c88e7647c771af3fc702e"
     },
     "tests/portrait_tail_regression.py": {
       "bytes": 4070,
       "sha256": "e16801677b3bce9ec3a5b850dcb053f1f7b38f9f5b2529330a07908e22fabe2d"
     },
     "tests/portrait_temple_regression.py": {
-      "bytes": 7706,
-      "sha256": "7db304558f395bfe6cff102adf12fc6f74a3952994cf96d8b5cf49c707cffa83"
+      "bytes": 8748,
+      "sha256": "bc2aca634b80ee72e6f8045ecea485fc7bd8476847cfaec6e7bc7ffaa8f6a50f"
+    },
+    "tests/portrait_vellus.py": {
+      "bytes": 3014,
+      "sha256": "e2b2b52f88b7c4977da762dff699598674c80b736189d5224792188bcbcc444c"
     },
     "tests/release_source.py": {
       "bytes": 4637,
       "sha256": "38c6ca289b7467f2cdc332de4452e00b6e540805a4617eec9b27849dd6b4db2d"
     },
     "tools/build.py": {
-      "bytes": 3578,
-      "sha256": "beb807a16572244177311749ea2b523694e319e60e8794f6352bf729d729134a"
+      "bytes": 3755,
+      "sha256": "10a714fd46237ca64c9fe7134f2fa6e6d65df82b34f8bd9e9beb23c747f6b205"
+    },
+    "tools/build_editor_bridge.py": {
+      "bytes": 5382,
+      "sha256": "d0697a3ca0ee6ba730530156e2b88025132e2d181d6ca342150647dcdbe347c2"
     },
     "tools/build_groom_alembic.py": {
       "bytes": 3049,
@@ -2365,8 +2441,8 @@
       "sha256": "5da00c36fc8ddeee33cd3e33a22836867e7e52e9cabd29962bdf05348d608986"
     },
     "tools/source_release.py": {
-      "bytes": 11963,
-      "sha256": "17d2420f801ac61424142d764efe022a210ae5905a309a474c70cd5ff73578aa"
+      "bytes": 12264,
+      "sha256": "e1d030aea83dcdf57120e56c2bf300f7e27f2999ff50abd04a7a7efc76b62a1d"
     },
     "tools/verify_package.py": {
       "bytes": 1949,

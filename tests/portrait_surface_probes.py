@@ -11,9 +11,46 @@ spec = importlib.util.spec_from_file_location('surface_probe_worker',
     Path(__file__).resolve().parents[1]/'create_metahuman/portrait_surface_probes.py')
 op = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(op)
+signal_spec = importlib.util.spec_from_file_location('surface_probe_signal',
+    Path(__file__).resolve().parents[1]/'create_metahuman/portrait_surface_signal.py')
+sig = importlib.util.module_from_spec(signal_spec)
+signal_spec.loader.exec_module(sig)
 
 
 class SurfaceProbes(unittest.TestCase):
+    def test_signed_field_with_dark_and_repeats(self):
+        xy = np.indices((48,64)).reshape(2,-1).T
+        x = np.full((2,len(xy),3),.75)
+        dark = np.full_like(x,.08)
+        change = np.linspace(.5,.8,len(xy))
+        y = np.broadcast_to(change[None,:,None],x.shape)
+        expected = sig.power_change(x[0,:,0],change,1.)
+        result = sig.signed(x+dark,y+dark,xy,expected,black=dark)
+        self.assertEqual(result['status'],'positive')
+        for item in result['partitions']:
+            np.testing.assert_allclose(item['gains'],np.ones(4))
+        self.assertEqual(sig.signed(x,y,xy,-expected)['status'],'negative')
+        self.assertEqual(sig.signed(x,y,xy,expected,black=x)['status'],'insufficient')
+        unstable = y.copy()
+        unstable[1] = x[1]
+        self.assertNotEqual(sig.signed(x,unstable,xy,expected)['status'],'positive')
+        self.assertRaises(ValueError,sig.signed,x,y,xy*0,expected)
+
+    def test_independent_direction(self):
+        xy = np.indices((48,64)).reshape(2,-1).T
+        field = np.random.default_rng(42).uniform(-.03,.03,(len(xy),3))
+        d = field@[.74,.61,-.3]
+        x = np.ones((2,len(xy),3))
+        y = x*((2.+d)/(2.-d))[None,:,None]
+        result = sig.signed(x,y,xy,field)
+        self.assertEqual(result['status'],'positive')
+        self.assertEqual(result['projection'],'held_out')
+        for item in result['partitions']:
+            np.testing.assert_allclose(item['train_weights'],[.74,.61,-.3])
+        even = (xy//8).sum(1)%2==0
+        y[:,even] = 1.
+        self.assertNotEqual(sig.signed(x,y,xy,field)['status'],'positive')
+
     def test_flag_isolation(self):
         studio = SimpleNamespace(EngineShowFlagsSetting=SimpleNamespace)
         lens = SimpleNamespace()
